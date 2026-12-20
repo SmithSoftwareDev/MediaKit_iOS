@@ -265,7 +265,7 @@ extension JPEGConversionTests {
     XCTAssertEqual(stored, "RGBY")
     if let reported { XCTAssertEqual(reported, fixture.exif) }
     let inspected = try ImageInspector.inspect(data: bytes)
-    XCTAssertEqual(inspected.source.orientation.rawValue, fixture.exif)
+    XCTAssertEqual(try XCTUnwrap(inspected.source.orientation).rawValue, fixture.exif)
     XCTAssertEqual(inspected.plan.orientationToApply.rawValue, fixture.exif)
     let long = large ? 2048 : 128
     let short = large ? 128 : 64
