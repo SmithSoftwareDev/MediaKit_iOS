@@ -5,7 +5,7 @@ import MediaKitCore
 import UniformTypeIdentifiers
 
 enum ImageInspector {
-  static let byteLimit = 32 * 1024 * 1024
+  static let byteLimit = Inspection.byteLimit
 
   static func inspect(_ url: URL) async throws -> Inspection {
     try await Task.detached(priority: .userInitiated) {
@@ -31,12 +31,7 @@ enum ImageInspector {
           guard values.isRegularFile == true, values.isSymbolicLink != true,
             let size = values.fileSize, size >= 0
           else { throw InspectionError.unavailable }
-          guard size <= byteLimit else { throw InspectionError.tooLarge }
-          let file = try FileHandle(forReadingFrom: location)
-          defer { try? file.close() }
-          // Inspect a bounded snapshot inside the scope. Never follow a provider redirect again.
-          guard let data = try file.read(upToCount: size + 1), data.count == size
-          else { throw InspectionError.malformed }
+          let data = try Inspection.readSnapshot(from: location, size: size)
           return try inspect(data: data)
         }
       }
@@ -75,6 +70,9 @@ enum ImageInspector {
     else { throw InspectionError.uncertain }
 
     let orientation = try readOrientation(properties, transform: container.orientation)
+    guard container.exifOrientation == nil || container.exifOrientation == orientation else {
+      throw InspectionError.rejected(.unknownOrientation)
+    }
     if let maker = properties[kCGImagePropertyMakerAppleDictionary] as? NSDictionary,
       maker["17"] != nil || maker[17] != nil
     {

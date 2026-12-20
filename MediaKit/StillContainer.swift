@@ -7,6 +7,7 @@ struct StillContainer {
   let dimensions: PixelDimensions
   let color: Color
   let orientation: ImageOrientation?
+  let exifOrientation: ImageOrientation?
 
   enum Color: Equatable {
     case standard(ImageColorSpace)
@@ -39,7 +40,7 @@ struct StillContainer {
 
     let ids = items.map { integer($0.body.dropFirst(4).prefix(2)) }
     guard Set(ids).count == ids.count, !ids.contains(0) else { throw InspectionError.malformed }
-    if meta.contains(where: { $0.kind == "iref" }) {
+    if !exif.isEmpty || meta.contains(where: { $0.kind == "iref" }) {
       let refs = try meta.one("iref")
       let links = try boxes(refs.dropFirst(4))
       guard refs.first == 0, links.count == 1, let tag = exif.first,
@@ -47,7 +48,7 @@ struct StillContainer {
       else { throw InspectionError.uncertain }
     }
     let payload = try top.one("mdat")
-    try Self.checkLocations(
+    let locations = try Self.checkLocations(
       meta.one("iloc"), ids: ids,
       payload: (payload.startIndex - bytes.startIndex)..<(payload.endIndex - bytes.startIndex))
 
@@ -79,28 +80,73 @@ struct StillContainer {
     }
     color = try Self.readColor(properties.one("colr"))
     orientation = try Self.transform(properties)
+    if let item = exif.first {
+      let id = integer(item.body.dropFirst(4).prefix(2))
+      guard let range = locations[id] else { throw InspectionError.malformed }
+      exifOrientation = try Self.readExif(bytes.dropFirst(range.lowerBound).prefix(range.count))
+      if let orientation, let exifOrientation, orientation != exifOrientation {
+        throw InspectionError.rejected(.unknownOrientation)
+      }
+    } else {
+      exifOrientation = nil
+    }
   }
 
   // Version 0, one contiguous extent per item, no external references or base offsets.
-  private static func checkLocations(_ bytes: Data, ids: [Int], payload: Range<Int>) throws {
+  private static func checkLocations(_ bytes: Data, ids: [Int], payload: Range<Int>) throws
+    -> [Int: Range<Int>]
+  {
     guard bytes.count == 8 + ids.count * 14,
       bytes.prefix(6) == Data([0, 0, 0, 0, 0x44, 0]),
       integer(bytes.dropFirst(6).prefix(2)) == ids.count
     else { throw InspectionError.uncertain }
     var remaining = Set(ids)
-    var ranges: [Range<Int>] = []
+    var ranges: [Int: Range<Int>] = [:]
     for index in ids.indices {
       let entry = bytes.dropFirst(8 + 14 * index)
       let start = integer(entry.dropFirst(6).prefix(4))
       let length = integer(entry.dropFirst(10).prefix(4))
       let extent = start..<(start + length)
-      guard remaining.remove(integer(entry.prefix(2))) != nil,
+      let id = integer(entry.prefix(2))
+      guard remaining.remove(id) != nil,
         entry.dropFirst(2).prefix(4) == Data([0, 0, 0, 1]),
         !extent.isEmpty, payload.contains(start), extent.upperBound <= payload.upperBound,
-        !ranges.contains(where: { $0.overlaps(extent) })
+        !ranges.values.contains(where: { $0.overlaps(extent) })
       else { throw InspectionError.malformed }
-      ranges.append(extent)
+      ranges[id] = extent
     }
+    return ranges
+  }
+
+  // Image I/O can present a merged orientation. Check the primary EXIF IFD
+  // independently, without following unrelated metadata or thumbnail pointers.
+  private static func readExif(_ item: Data) throws -> ImageOrientation? {
+    guard item.count >= 4 else { throw InspectionError.malformed }
+    let offset = integer(item.prefix(4))
+    guard offset <= item.count - 4 else { throw InspectionError.malformed }
+    let tiff = item.dropFirst(4 + offset)
+    let little = tiff.starts(with: [0x49, 0x49])
+    guard tiff.count >= 8, little || tiff.starts(with: [0x4d, 0x4d])
+    else { throw InspectionError.malformed }
+    func field(_ start: Int, _ length: Int) -> Int {
+      let bytes = tiff.dropFirst(start).prefix(length)
+      return little ? bytes.reversed().reduce(0) { ($0 << 8) | Int($1) } : integer(bytes)
+    }
+    let directory = field(4, 4)
+    guard field(2, 2) == 42, directory >= 8, directory <= tiff.count - 6
+    else { throw InspectionError.malformed }
+    let count = field(directory, 2)
+    guard count <= (tiff.count - directory - 6) / 12 else { throw InspectionError.malformed }
+    var result: ImageOrientation?
+    for index in 0..<count {
+      let entry = directory + 2 + 12 * index
+      guard field(entry, 2) == 0x0112 else { continue }
+      guard result == nil, field(entry + 2, 2) == 3, field(entry + 4, 4) == 1,
+        let value = ImageOrientation(rawValue: field(entry + 8, 2))
+      else { throw InspectionError.rejected(.unknownOrientation) }
+      result = value
+    }
+    return result
   }
 
   private static func readColor(_ bytes: Data) throws -> Color {
@@ -145,8 +191,10 @@ struct StillContainer {
     }
     let orientations: [ImageOrientation]
     switch mirror {
-    case 0: orientations = [.upMirrored, .rightMirrored, .downMirrored, .leftMirrored]
-    case 1: orientations = [.downMirrored, .leftMirrored, .upMirrored, .rightMirrored]
+    // ISO/IEC 23008-12:2022 §6.5.12 exchanges rows for 0 and columns for 1,
+    // in the coordinate system produced by any preceding rotation.
+    case 0: orientations = [.downMirrored, .leftMirrored, .upMirrored, .rightMirrored]
+    case 1: orientations = [.upMirrored, .rightMirrored, .downMirrored, .leftMirrored]
     default: orientations = [.up, .left, .down, .right]
     }
     return orientations[rotation]

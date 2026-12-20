@@ -71,3 +71,116 @@ enum ConversionFixtures {
   ].joined()
 
 }
+
+// Red, green, blue, yellow in stored reading order. These are complete,
+// single-item HEIC files, including the property associations and offsets.
+// Only the one-byte transform values change within each parameterized set.
+extension ConversionFixtures {
+  static let smallMirror = [
+    "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABZW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAA",
+    "AAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABhQAAADkAAAAjaWlu",
+    "ZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOlpcHJwAAAAyGlwY28AAAB3aHZjQwEECAAAAJ+o",
+    "AAAAAB7wAPz9+PgAAA8DoAABABdAAQwB//8ECAAAAwCfqAAAAwAAHroCQKEAAQArQgEBBAgAAAMAn6gA",
+    "AAMAAB6gECBBZbqSTK8BagIaAggAAAMACAAAAwAIQKIAAQAHRAHBcrAiQAAAABRpc3BlAAAAAAAAAIAA",
+    "AABAAAAAEHBpeGkAAAAAAwgICAAAABNjb2xybmNseAABAA0AAQAAAAAJaXJvdAAAAAAJaW1pcgAAAAAZ",
+    "aXBtYQAAAAAAAAABAAEGgQIDBIWGAAAAQW1kYXQAAAA1KAGveOsCAf/y2N/8s2l7WnUxx/81gS+0rF/p",
+    "NfwtYlb1wI78Ed3+NtbQvf+xRT1D7OSWR18=",
+  ].joined()
+
+  static let largeCorners = [
+    "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABXG1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAA",
+    "AAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABfAAAASgAAAAjaWlu",
+    "ZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOBpcHJwAAAAwGlwY28AAAB4aHZjQwEECAAAAJ+o",
+    "AAAAAHjwAPz9+PgAAA8DoAABABdAAQwB//8ECAAAAwCfqAAAAwAAeLoCQKEAAQAsQgEBBAgAAAMAn6gA",
+    "AAMAAHigAIAIBAWW6kkyvAWoCGgIIAAAAwAgAAADACGiAAEAB0QBwXKwIkAAAAAUaXNwZQAAAAAAABAA",
+    "AAABAAAAABBwaXhpAAAAAAMICAgAAAATY29scm5jbHgAAQANAAEAAAAACWlyb3QAAAAAGGlwbWEAAAAA",
+    "AAAAAQABBYECAwSFAAABMG1kYXQAAAEkKAGveOsCAf/y2N/8s2l7WnVFRhHuSW7gDoAzgVIagAAAAwAA",
+    "AwAAAwAAAwAAAwAAAwAAAwAAAwAJx//5D5ROf+sJL/nX0wAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAA",
+    "AwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAILvAAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMADr//",
+    "//suvDx4Jv5ZpwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAAAwAMR/P+HJ97JvuQhdB49GQAAAMAAAMA",
+    "AAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAVU7AAAAwAAAwAAAwAA",
+    "AwAAAwAAAwAAAwAAAwAV8A==",
+  ].joined()
+
+  static let largeMirror = [
+    "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABZm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAA",
+    "AAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABhgAAASgAAAAjaWlu",
+    "ZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAOppcHJwAAAAyWlwY28AAAB4aHZjQwEECAAAAJ+o",
+    "AAAAAHjwAPz9+PgAAA8DoAABABdAAQwB//8ECAAAAwCfqAAAAwAAeLoCQKEAAQAsQgEBBAgAAAMAn6gA",
+    "AAMAAHigAIAIBAWW6kkyvAWoCGgIIAAAAwAgAAADACGiAAEAB0QBwXKwIkAAAAAUaXNwZQAAAAAAABAA",
+    "AAABAAAAABBwaXhpAAAAAAMICAgAAAATY29scm5jbHgAAQANAAEAAAAACWlyb3QAAAAACWltaXIAAAAA",
+    "GWlwbWEAAAAAAAAAAQABBoECAwSFhgAAATBtZGF0AAABJCgBr3jrAgH/8tjf/LNpe1p1RUYR7klu4A6A",
+    "M4FSGoAAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMACcf/+Q+UTn/rCS/519MAAAMAAAMAAAMAAAMAAAMA",
+    "AAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMACC7wAAADAAADAAADAAADAAADAAAD",
+    "AAADAAADAA6////7Lrw8eCb+WacAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMADEfz/hyfeyb7kIXQ",
+    "ePRkAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAADAAAFVOwA",
+    "AAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAFfA=",
+  ].joined()
+
+  static let taggedBE = [
+    "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABom1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAA",
+    "AAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAsaWxvYwAAAABEAAACAAEAAAABAAABwgAAADkAAgAAAAEA",
+    "AAH7AAAAHgAAADhpaW5mAAAAAAACAAAAFWluZmUCAAAAAAEAAGh2YzEAAAAAFWluZmUCAAAAAAIAAEV4",
+    "aWYAAAAAGmlyZWYAAAAAAAAADmNkc2MAAgABAAEAAADpaXBycAAAAMhpcGNvAAAAd2h2Y0MBBAgAAACf",
+    "qAAAAAAe8AD8/fj4AAAPA6AAAQAXQAEMAf//BAgAAAMAn6gAAAMAAB66AkChAAEAK0IBAQQIAAADAJ+o",
+    "AAADAAAeoBAgQWW6kkyvAWoCGgIIAAADAAgAAAMACECiAAEAB0QBwXKwIkAAAAAUaXNwZQAAAAAAAACA",
+    "AAAAQAAAABBwaXhpAAAAAAMICAgAAAATY29scm5jbHgAAQANAAEAAAAACWlyb3QBAAAACWltaXIAAAAA",
+    "GWlwbWEAAAAAAAAAAQABBoECAwSFhgAAAF9tZGF0AAAANSgBr3jrAgH/8tjf/LNpe1p1Mcf/NYEvtKxf",
+    "6TX8LWJW9cCO/BHd/jbW0L3/sUU9Q+zklkdfAAAAAE1NACoAAAAIAAEBEgADAAAAAQAFAAAAAAAA",
+  ].joined()
+
+  static let taggedLE = [
+    "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABom1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAA",
+    "AAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAsaWxvYwAAAABEAAACAAEAAAABAAABwgAAADkAAgAAAAEA",
+    "AAH7AAAAHgAAADhpaW5mAAAAAAACAAAAFWluZmUCAAAAAAEAAGh2YzEAAAAAFWluZmUCAAAAAAIAAEV4",
+    "aWYAAAAAGmlyZWYAAAAAAAAADmNkc2MAAgABAAEAAADpaXBycAAAAMhpcGNvAAAAd2h2Y0MBBAgAAACf",
+    "qAAAAAAe8AD8/fj4AAAPA6AAAQAXQAEMAf//BAgAAAMAn6gAAAMAAB66AkChAAEAK0IBAQQIAAADAJ+o",
+    "AAADAAAeoBAgQWW6kkyvAWoCGgIIAAADAAgAAAMACECiAAEAB0QBwXKwIkAAAAAUaXNwZQAAAAAAAACA",
+    "AAAAQAAAABBwaXhpAAAAAAMICAgAAAATY29scm5jbHgAAQANAAEAAAAACWlyb3QBAAAACWltaXIAAAAA",
+    "GWlwbWEAAAAAAAAAAQABBoECAwSFhgAAAF9tZGF0AAAANSgBr3jrAgH/8tjf/LNpe1p1Mcf/NYEvtKxf",
+    "6TX8LWJW9cCO/BHd/jbW0L3/sUU9Q+zklkdfAAAAAElJKgAIAAAAAQASAQMAAQAAAAUAAAAAAAAA",
+  ].joined()
+
+  struct Transform {
+    let rotation: UInt8?
+    let mirror: UInt8?
+    let exif: Int
+    let pixels: String
+
+    init(_ rotation: UInt8?, _ mirror: UInt8?, _ exif: Int, _ pixels: String) {
+      self.rotation = rotation
+      self.mirror = mirror
+      self.exif = exif
+      self.pixels = pixels
+    }
+
+    func fixture(large: Bool) throws -> Data {
+      let plain = large ? largeCorners : corners
+      let reflected = large ? largeMirror : smallMirror
+      guard var bytes = Data(base64Encoded: mirror == nil || rotation == nil ? plain : reflected),
+        let turn = bytes.range(of: Data("irot".utf8))
+      else { throw CocoaError(.fileReadCorruptFile) }
+      if let rotation {
+        bytes[turn.upperBound] = rotation
+      } else {
+        bytes.replaceSubrange(turn, with: "imir".utf8)
+      }
+      if let mirror {
+        guard let flip = bytes.range(of: Data("imir".utf8)) else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        bytes[flip.upperBound] = mirror
+      }
+      return bytes
+    }
+  }
+
+  // Independent pixel observations from libheif 1.23.6 and FFmpeg 9.1.
+  static let transforms = [
+    Transform(0, nil, 1, "RGBY"), Transform(0, 0, 4, "BYRG"), Transform(0, 1, 2, "GRYB"),
+    Transform(1, nil, 8, "GYRB"), Transform(1, 0, 5, "RBGY"), Transform(1, 1, 7, "YGBR"),
+    Transform(2, nil, 3, "YBGR"), Transform(2, 0, 2, "GRYB"), Transform(2, 1, 4, "BYRG"),
+    Transform(3, nil, 6, "BRYG"), Transform(3, 0, 7, "YGBR"), Transform(3, 1, 5, "RBGY"),
+  ]
+  static let mirrorsOnly = [Transform(nil, 0, 4, "BYRG"), Transform(nil, 1, 2, "GRYB")]
+}

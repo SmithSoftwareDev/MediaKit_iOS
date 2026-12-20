@@ -3,6 +3,21 @@ import MediaKitCore
 
 /// One immutable selection. The provider URL and security scope never leave the read.
 struct Inspection: Equatable, Sendable {
+  static let byteLimit = 32 * 1024 * 1024
+
+  // The caller holds the coordinated read and has checked the file type.
+  // A short read or growth beyond the observed length invalidates the selection.
+  static func readSnapshot(from location: URL, size: Int) throws -> Data {
+    guard size > 0 else { throw InspectionError.malformed }
+    guard size <= byteLimit else { throw InspectionError.tooLarge }
+    let file = try FileHandle(forReadingFrom: location)
+    defer { try? file.close() }
+    guard let data = try file.read(upToCount: size + 1), data.count == size,
+      try file.read(upToCount: 1)?.isEmpty != false
+    else { throw InspectionError.malformed }
+    return data
+  }
+
   let snapshot: Data
   let source: ImageConversionRequest
   let plan: ImageConversionPlan
