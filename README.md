@@ -1,50 +1,74 @@
 # MediaKit
 
-MediaKit is an offline iPhone image inspector with a HEIC-to-JPEG **plan preview**.
-It shows the proposed upright size and color settings. It currently has no encoder,
-export action, media library, account, analytics or network service.
+MediaKit converts a supported HEIC still into a new JPEG on your iPhone. The
+app needs no account or network service. It has no ads or analytics.
 
-## Try the preview
+## Convert an image
 
-Open `MediaKit.xcodeproj` in Xcode with Swift 6 and the iOS 18 SDK or newer.
-Choose the shared **MediaKit** scheme and an iPhone simulator running iOS 18 or
-later. Run the app and choose a local image in Files. The deployment target is
-provisional. iPhone 12 is the intended hardware test baseline. No hardware
-allowlist, signing team or production identifier is configured. The
-`org.example` identifiers are placeholders.
+1. Tap **Choose image** and select one local HEIC file. For offline use, choose
+   **On My iPhone**. Review the source details and proposed output dimensions.
+2. Tap **Convert to JPEG**. You can cancel while the app processes the image.
+   **JPEG ready** means MediaKit has reopened and verified the result in memory.
+3. Tap **Save JPEG** to open Files. Choose a new name or destination. Cancelling
+   the save leaves the verified JPEG available. Discarding the in-memory copy
+   does not remove a file already saved through Files.
 
-## Inspection boundary
+## Privacy and file handling
 
-- The app balances granted security scopes, coordinates a read and inspects one
-  in-memory snapshot of a regular file up to 32 MiB. It keeps only the preview
-  facts, never writes to the original and does not log paths or photo metadata.
-  Use **On My iPhone** for offline selection. Files providers control their own
-  downloads and caches. The app rejects known iCloud items that are not current.
-- Image I/O identifies the bytes and supplies image properties and a raster
-  descriptor. A bounded HEIF structure check requires one HEVC still, ordinary
-  boxes, a single contiguous extent per item, and directly associated properties.
-  It permits an optional Exif item. It rejects grids, additional images, auxiliary
-  items, gain maps, timed tracks, unknown properties and unsupported box layouts.
-  Many camera originals, including some iPhone photos, will be rejected.
-- Orientation must be known and consistent, including reflections. Dimensions
-  must agree and stay within 16,384 pixels per side and 48 megapixels. Only
-  opaque 8-bit SDR with matching sRGB or Display P3 evidence is accepted. The
-  color declaration must use supported nclx values or a recognized ICC profile.
-  A preview cannot establish full pixel decodability, verify an external paired
-  file, or guarantee output fidelity.
-- [MediaKitCore](Packages/MediaKitCore/README.md) calculates the upright JPEG
-  dimensions without upscaling, with a 2,048-pixel long-edge limit. A future
-  encoder would need to apply the orientation once and color-manage the output.
+MediaKit balances granted security scopes and coordinates a read of a regular
+file up to 32 MiB. The preview holds one immutable snapshot. Conversion rechecks
+those bytes and the plan without reopening the provider URL. If another app
+changes the source, choose it again to use the updated version.
 
-## Tests
+Image I/O and Core Graphics run the conversion off the main actor. A large
+source uses a bounded primary-image thumbnail request without an orientation
+transform. The renderer applies the planned rotation or reflection once, draws
+into an opaque 8-bit sRGB bitmap and uses JPEG quality 0.85. The longest edge
+is at most 2,048 pixels. Smaller images keep their size.
 
-Use **Product → Test** with the shared scheme for the iOS unit, integration and
-accessibility tests. They use synthetic HEIC and PNG bytes. Filesystem tests
-write only to their own disposable directory. Preview UI tests supply the same
-tiny fixtures in debug simulator builds. A separate UI test opens and cancels
-the system file picker.
+The app builds a new JPEG from pixels, removes application and comment segments
+and writes only a standard JFIF header and the system sRGB ICC profile. It
+requires one baseline scan and verifies the marker structure, type, image
+count, dimensions, upright presentation, color, depth and opacity by reopening
+the result. No source metadata, path or image content is logged.
 
-Run the portable package tests independently from the repository root.
+Only a verified result reaches the system exporter. The app creates no staging
+files. It proposes a fresh UUID-based name and never writes to the source URL.
+Files and the selected provider handle existing names, replacement prompts,
+storage, synchronization and any temporary copies they create. Avoid choosing
+the original as a replacement destination.
+
+Cancellation and background interruption invalidate unpublished results.
+Synchronous codec calls can finish before cancellation takes effect. Changing
+selection or discarding the result releases the app's copy. Unexported images
+are lost if the process exits.
+
+## Input limits
+
+The [MediaKitCore planner](Packages/MediaKitCore/README.md) requires one opaque
+8-bit SDR HEIC still with confirmed sRGB or Display P3 color, known orientation,
+up to 48 megapixels and no edge longer than 16,384 pixels. Image I/O must agree
+with the supported HEIF structure and color declarations.
+
+The current subset allows one HEVC image with an optional Exif item, ordinary
+boxes, contiguous extents and directly associated properties. Grids, auxiliary
+images, gain maps, timed tracks, conflicting orientation tags and unknown
+layouts are rejected. This excludes many camera originals. An external paired
+file cannot be detected from one selected still.
+
+## Build and test
+
+Open `MediaKit.xcodeproj` with Xcode and choose the shared **MediaKit** scheme.
+Use an iPhone simulator running iOS 18 or newer. The deployment target remains
+provisional. iPhone 12 is the intended hardware qualification baseline. The
+project uses example identifiers and has no distribution signing team.
+
+Run **Product → Test** for native tests. Tests use disposable files and synthetic
+HEIC and PNG bytes. The UI tests supply fixtures only to debug simulator
+builds. They exercise Files presentation and cancellation. Confirm real
+provider exports, low-memory behavior and device performance separately.
+
+Run the dependency-free portable planner tests from the repository root.
 
 ```sh
 swift test --package-path Packages/MediaKitCore
