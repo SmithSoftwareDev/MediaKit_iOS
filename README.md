@@ -33,7 +33,8 @@ count, dimensions, upright presentation, color, depth and opacity by reopening
 the result. No source metadata, path or image content is logged.
 
 Only a verified result reaches the system exporter. The app creates no staging
-files. It proposes a fresh UUID-based name and never writes to the source URL.
+files. Each save suggests a fresh UUID-based name. MediaKit never writes to
+the source URL.
 Files and the selected provider handle existing names, replacement prompts,
 storage, synchronization and any temporary copies they create. Avoid choosing
 the original as a replacement destination.
@@ -56,6 +57,32 @@ images, gain maps, timed tracks, conflicting orientation tags and unknown
 layouts are rejected. This excludes many camera originals. An external paired
 file cannot be detected from one selected still.
 
+## HEIF orientation
+
+The supported order is a counterclockwise quarter-turn count (`irot`) followed
+by a reflection (`imir`) on the rotated image. The values below are the EXIF
+orientations for the combined operation. When no rotation is present, use
+the zero-turn column. Without either property, a known orientation is still required.
+
+| Reflection | 0 turns | 1 turn | 2 turns | 3 turns |
+|---|---:|---:|---:|---:|
+| None | 1 | 8 | 3 | 6 |
+| 0, exchange top and bottom | 4 | 5 | 2 | 7 |
+| 1, exchange left and right | 2 | 7 | 4 | 5 |
+
+The original mirror-only test used the opposite convention. Its two expected
+orientations now follow ISO/IEC 23008-12:2022 §6.5.12, reproduced in
+[libavif's ImageMirror declaration](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/include/avif/avif.h#L527-L541).
+The expected corner colors come from independently decoding asymmetric HEIC
+files with libheif 1.23.6 and FFmpeg 9.1. Neither library ships in the app.
+
+MediaKit checks the primary EXIF directory separately from the orientation
+reported by Image I/O. A conflicting, duplicated or malformed orientation,
+an unlinked EXIF item, or an unsupported transform order prevents conversion.
+Matching tags describe one operation. The app requests untransformed pixels
+and applies the plan once. The native tests check stored and resized rasters
+and the corners of the reopened JPEG.
+
 ## Build and test
 
 Open `MediaKit.xcodeproj` with Xcode and choose the shared **MediaKit** scheme.
@@ -65,8 +92,10 @@ project uses example identifiers and has no distribution signing team.
 
 Run **Product → Test** for native tests. Tests use disposable files and synthetic
 HEIC and PNG bytes. The UI tests supply fixtures only to debug simulator
-builds. They exercise Files presentation and cancellation. Confirm real
-provider exports, low-memory behavior and device performance separately.
+builds. The simulator save test expects an English, disposable simulator with
+**On My iPhone** available and leaves two synthetic JPEGs there on success.
+Use a fresh simulator for qualification. Confirm third-party and iCloud exports,
+low-memory behavior and device performance separately.
 
 Run the dependency-free portable planner tests from the repository root.
 
