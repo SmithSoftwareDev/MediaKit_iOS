@@ -41,6 +41,9 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertEqual(app.staticTexts["outputDimensions"].label, "32 × 64 pixels")
     XCTAssertTrue(app.staticTexts["readOnly"].label.contains("No image is converted or saved"))
     XCTAssertFalse(app.descendants(matching: .any)["rejected"].exists)
+    XCTAssertTrue(app.buttons["convertJPEG"].isEnabled)
+    XCTAssertEqual(app.buttons["convertJPEG"].label, "Convert to JPEG")
+    XCTAssertFalse(app.buttons["saveJPEG"].exists)
     try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
   }
 
@@ -54,6 +57,42 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertTrue(app.staticTexts["reason"].label.contains("HEIC"))
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertTrue(app.buttons["chooseImage"].isEnabled)
+    XCTAssertFalse(app.buttons["convertJPEG"].exists)
+    XCTAssertFalse(app.buttons["saveJPEG"].exists)
     try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+  }
+
+  @MainActor
+  func testConvertVerifyOpenExporterCancelAndDiscard() throws {
+    let app = launch(SyntheticImage.heic)
+    let convert = app.buttons["convertJPEG"]
+    XCTAssertTrue(convert.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["saveJPEG"].exists)
+    convert.tap()
+    let save = app.buttons["saveJPEG"]
+    XCTAssertTrue(save.waitForExistence(timeout: 10))
+    XCTAssertEqual(save.label, "Save JPEG")
+    XCTAssertTrue(app.descendants(matching: .any)["ready"].exists)
+    XCTAssertEqual(app.staticTexts["jpegDimensions"].label, "32 × 64 pixels")
+    XCTAssertFalse(app.staticTexts["jpegSize"].label.isEmpty)
+    XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
+    XCTAssertFalse(convert.exists)
+    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+    save.tap()
+    let dismiss = app.buttons.matching(
+      NSPredicate(format: "label IN %@", ["Cancel", "Close"] as NSArray)
+    ).firstMatch
+    guard dismiss.waitForExistence(timeout: 10) else {
+      XCTFail("The Files export sheet did not appear")
+      return
+    }
+    dismiss.tap()
+    XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(save.isEnabled)
+    XCTAssertFalse(app.staticTexts["saveStatus"].label.contains("confirmed"))
+    app.buttons["discardJPEG"].tap()
+    XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+    XCTAssertFalse(app.descendants(matching: .any)["ready"].exists)
+    XCTAssertTrue(app.buttons["chooseImage"].isEnabled)
   }
 }

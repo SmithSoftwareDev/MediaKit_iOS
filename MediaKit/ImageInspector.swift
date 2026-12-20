@@ -108,7 +108,7 @@ enum ImageInspector {
       source: ImageConversionRequest(
         format: .heic, dimensions: container.dimensions, orientation: orientation,
         content: .singleStill, dynamicRange: .sdr, bitsPerComponent: image.bitsPerComponent,
-        alpha: alpha(image.alphaInfo), colorSpace: space))
+        alpha: alpha(image.alphaInfo), colorSpace: space), snapshot: data)
   }
 
   static func requireSingleImage(_ count: Int) throws {

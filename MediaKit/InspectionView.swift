@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct InspectionView: View {
+  @Environment(\.scenePhase) private var scenePhase
   @State private var choosing = false
   @State private var model = InspectionModel(inspect: ImageInspector.inspect)
 
@@ -10,12 +11,11 @@ struct InspectionView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 24) {
-          Label("Image inspector", systemImage: "photo")
+          Label("HEIC to JPEG", systemImage: "photo")
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
-          Text("Check a local HEIC image and preview a JPEG plan. No image is converted or saved.")
+          Text("Convert on this device. The original stays unchanged.")
             .foregroundStyle(.secondary)
-            .accessibilityIdentifier("readOnly")
           Button {
             choosing = true
           } label: {
@@ -24,7 +24,7 @@ struct InspectionView: View {
           }
           .buttonStyle(.borderedProminent)
           .controlSize(.large)
-          .disabled(model.state == .reading)
+          .disabled(model.busy)
           .accessibilityIdentifier("chooseImage")
 
           switch model.state {
@@ -38,6 +38,23 @@ struct InspectionView: View {
             ProgressView("Inspecting image…")
           case .preview(let inspection):
             preview(inspection)
+          case .cancelled(let inspection):
+            Text("Conversion cancelled. No JPEG was saved.")
+            preview(inspection)
+          case .failed(let inspection, let error):
+            Text(error.explanation)
+              .accessibilityIdentifier("conversionError")
+            preview(inspection)
+          case .converting:
+            ProgressView(model.cancelling ? "Cancelling…" : "Converting and verifying JPEG…")
+              .accessibilityIdentifier("conversionProgress")
+            Button("Cancel conversion") { model.cancel() }
+              .buttonStyle(.bordered)
+              .controlSize(.large)
+              .disabled(model.cancelling)
+              .accessibilityIdentifier("cancelConversion")
+          case .ready(let output):
+            JPEGExportView(output: output, finish: model.clear)
           case .rejected(let error):
             GroupBox {
               Text(error.explanation)
@@ -58,6 +75,9 @@ struct InspectionView: View {
         .frame(maxWidth: .infinity)
       }
       .navigationTitle("MediaKit")
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .background { model.cancel() }
+      }
       .fileImporter(
         isPresented: $choosing, allowedContentTypes: [.image], allowsMultipleSelection: false
       ) {
@@ -78,6 +98,16 @@ struct InspectionView: View {
 
   @ViewBuilder private func preview(_ inspection: Inspection) -> some View {
     let plan = inspection.plan
+    Text("No image is converted or saved in this preview.")
+      .foregroundStyle(.secondary)
+      .accessibilityIdentifier("readOnly")
+    Button("Convert to JPEG") {
+      Task { await model.convert(using: JPEGConverter.convert) }
+    }
+    .disabled(model.busy)
+    .controlSize(.large)
+    .buttonStyle(.borderedProminent)
+    .accessibilityIdentifier("convertJPEG")
     GroupBox {
       VStack(alignment: .leading, spacing: 10) {
         Text(pixels(plan.output.dimensions))

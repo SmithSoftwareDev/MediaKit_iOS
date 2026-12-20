@@ -1,12 +1,14 @@
 import Foundation
 import MediaKitCore
 
-/// Only facts needed for the preview leave the coordinated read.
+/// One immutable selection. The provider URL and security scope never leave the read.
 struct Inspection: Equatable, Sendable {
+  let snapshot: Data
   let source: ImageConversionRequest
   let plan: ImageConversionPlan
 
-  init(source: ImageConversionRequest) throws {
+  init(source: ImageConversionRequest, snapshot: Data = Data()) throws {
+    self.snapshot = snapshot
     self.source = source
     switch ImageConversionPlanner.plan(source) {
     case .success(let plan): self.plan = plan
