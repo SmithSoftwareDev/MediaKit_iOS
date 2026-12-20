@@ -1,0 +1,146 @@
+name: Qualify MediaKit 96d64ceb on iOS Simulator
+
+# This one-time branch exists because main has no workflow_dispatch definition.
+on:
+  push:
+    branches: [qualification/phase-2-96d64ceb5c59]
+
+permissions: {}
+
+concurrency:
+  group: mediakit-qualification-96d64ceb5c59
+  cancel-in-progress: false
+
+jobs:
+  simulator:
+    if: >-
+      github.repository == 'SmithSoftwareDev/MediaKit_iOS' &&
+      github.event.repository.visibility == 'public' &&
+      github.event.repository.private == false &&
+      github.event.created == true && github.run_attempt == '1'
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      APP_COMMIT: 96d64ceb5c596b5082028defcdae88d0e3a3828b
+      APP_TREE: 20ae1bef3bca6ee901ff75d087f2a742fcc49542
+      GIT_TERMINAL_PROMPT: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify the public app parent and check out only that revision
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          git init -q .
+          git fetch -q --depth=2 --no-tags https://github.com/SmithSoftwareDev/MediaKit_iOS.git "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD^)" = "$APP_COMMIT"
+          test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
+          test "$(git diff --name-only "$APP_COMMIT" FETCH_HEAD)" = .github/workflows/qualify-phase-2.yml
+          git checkout -q --detach "$APP_COMMIT"
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          echo "App $APP_COMMIT · tree $APP_TREE · CI $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify the hosted image, Apple tools and an installed iPhone runtime
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, os, re, subprocess
+
+          def run(*args):
+              return subprocess.check_output(args, text=True).strip()
+
+          def version(text):
+              return tuple(map(int, text.split(".")))
+
+          print("Hosted image", os.environ["ImageOS"], os.environ["ImageVersion"])
+          print("macOS", run("sw_vers", "-productVersion"), run("uname", "-m"))
+          installed = {}
+          for path in glob.glob("/Applications/Xcode_*.app"):
+              match = re.fullmatch(r"/Applications/Xcode_(\d+\.\d+(?:\.\d+)?)\.app", path)
+              if match:
+                  installed[match[1]] = path + "/Contents/Developer"
+          print("Installed Xcode versions", *sorted(installed, key=version))
+          compatible = [v for v in installed if version(v) >= (26, 5)]
+          if compatible:
+              chosen = min(compatible, key=version)
+              os.environ["DEVELOPER_DIR"] = installed[chosen]
+          else:
+              os.environ["DEVELOPER_DIR"] = run("xcode-select", "-p")
+          xcode = run("xcodebuild", "-version")
+          swift = run("xcrun", "swift", "--version")
+          print(xcode, swift, sep="\n")
+          if version(xcode.split()[1]) < (26, 5) or not re.search(r"Swift version ([6-9]|\d{2})\.", swift):
+              raise SystemExit("Expected Xcode 26.5 or newer with Swift 6 or newer")
+          device = run("xcrun", "--sdk", "iphoneos", "--show-sdk-version")
+          sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
+          print("iOS SDK", device, "Simulator SDK", sdk)
+          if device != sdk or version(sdk) < (26, 5):
+              raise SystemExit("Expected matching iOS and Simulator SDKs at least 26.5")
+          inventory = json.loads(run("xcrun", "simctl", "list", "-j"))
+          choices = []
+          for runtime in inventory["runtimes"]:
+              if not runtime["isAvailable"] or not runtime["name"].startswith("iOS "):
+                  continue
+              print("Available", runtime["name"], runtime["buildversion"])
+              v = version(runtime["version"])
+              if not (18, 0) <= v[:2] <= version(sdk)[:2]:
+                  continue
+              for d in inventory["devices"].get(runtime["identifier"], []):
+                  if d["isAvailable"] and d["name"].startswith("iPhone "):
+                      choices.append((v[:2] == (26, 5), v, d["name"] == "iPhone 12", d["name"], d["udid"]))
+          if not choices:
+              raise SystemExit("No compatible installed iPhone simulator")
+          _, runtime, _, model, udid = max(choices)
+          print("Selected", model, "on iOS", ".".join(map(str, runtime)))
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              print("DEVELOPER_DIR=" + os.environ["DEVELOPER_DIR"], file=f)
+              print("SIMULATOR_ID=" + udid, file=f)
+          PY
+
+      - name: Build and run both XCTest targets on one simulator
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/mediakit-build.log"
+          result="$RUNNER_TEMP/MediaKit.xcresult"
+          status=0
+          xcodebuild test -project MediaKit.xcodeproj -scheme MediaKit -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -destination-timeout 120 \
+            -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/MediaKitDerived" \
+            -resultBundlePath "$result" > "$log" 2>&1 || status=$?
+          # Publish only test identities, outcomes and source diagnostics. Keep the
+          # raw logs, build products, simulator captures and result bundle ephemeral.
+          python3 - "$log" "$result" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import collections, json, pathlib, re, subprocess, sys
+          files = list(pathlib.Path().glob("MediaKit*Tests/*Tests.swift"))
+          expected = {name for f in files for name in re.findall(r"func (test\w+)\(", f.read_text())}
+          if len(expected) != 21:
+              raise SystemExit("Unexpected test inventory")
+          for line in pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines():
+              match = re.search(r"(\w+\.swift:\d+:\d+): error: (.*)", line)
+              if match:
+                  print(match[1], re.sub(r"/\S+", "[path]", match[2])[:250])
+          raw = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "tests",
+                                "--path", sys.argv[2]], capture_output=True, text=True)
+          if raw.returncode:
+              raise SystemExit("No readable XCTest result. Check the build and simulator environment.")
+          nodes = json.loads(raw.stdout)["testNodes"]
+          seen = {}
+          while nodes:
+              node = nodes.pop()
+              nodes.extend(node.get("children", []))
+              if node["nodeType"] != "Test Case":
+                  continue
+              match = re.search(r"\btest\w+", node["name"])
+              name = match[0] if match else None
+              if name not in expected or name in seen:
+                  raise SystemExit("Unexpected or duplicate XCTest case")
+              seen[name] = node["result"]
+          for name in sorted(expected):
+              print("-", name, seen.get(name, "Missing"))
+          print("Totals", dict(collections.Counter(seen.values())))
+          if set(seen) != expected or set(seen.values()) != {"Passed"}:
+              raise SystemExit("All 21 XCTest cases must execute and pass")
+          PY
+          exit "$status"
