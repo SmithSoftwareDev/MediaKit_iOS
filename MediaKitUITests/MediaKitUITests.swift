@@ -36,6 +36,7 @@ final class MediaKitUITests: XCTestCase {
     let app = launch(SyntheticImage.heic)
     let preview = app.descendants(matching: .any)["preview"]
     XCTAssertTrue(preview.waitForExistence(timeout: 10))
+    XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "preview").count, 1)
     XCTAssertEqual(preview.label, "JPEG plan preview")
     XCTAssertEqual(app.staticTexts["outputDimensions"].label, "32 × 64 pixels")
     XCTAssertTrue(app.staticTexts["readOnly"].label.contains("No image is converted or saved"))
@@ -48,6 +49,7 @@ final class MediaKitUITests: XCTestCase {
     let app = launch(SyntheticImage.png)
     let rejected = app.descendants(matching: .any)["rejected"]
     XCTAssertTrue(rejected.waitForExistence(timeout: 10))
+    XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "rejected").count, 1)
     XCTAssertEqual(rejected.label, "Plan unavailable")
     XCTAssertTrue(app.staticTexts["reason"].label.contains("HEIC"))
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)

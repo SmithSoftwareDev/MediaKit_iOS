@@ -46,6 +46,8 @@ struct InspectionView: View {
                 .accessibilityIdentifier("reason")
             } label: {
               Label("Plan unavailable", systemImage: "exclamationmark.triangle")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Plan unavailable")
                 .accessibilityIdentifier("rejected")
                 .accessibilityAddTraits(.isHeader)
             }
@@ -91,6 +93,8 @@ struct InspectionView: View {
       .padding(.top, 8)
     } label: {
       Label("JPEG plan preview", systemImage: "rectangle.dashed")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("JPEG plan preview")
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("preview")
     }
