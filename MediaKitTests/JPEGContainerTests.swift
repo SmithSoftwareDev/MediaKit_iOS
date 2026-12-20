@@ -52,3 +52,21 @@ final class JPEGContainerTests: XCTestCase {
     }
   }
 }
+
+extension JPEGContainerTests {
+  func testInvalidFrameSizeAndNonBaselineScanFailBeforeDecoding() throws {
+    let good = try JPEGContainer.sanitized(Data([0xff, 0xd8]) + scan, profile: profile)
+    let frame = try XCTUnwrap(good.range(of: Data([0xff, 0xc0]))).lowerBound
+    let start = try XCTUnwrap(good.range(of: Data([0xff, 0xda]))).lowerBound
+    let mutations: [(Int, UInt8)] = [
+      (frame + 6, 0), (frame + 8, 0), (frame + 5, 8), (frame + 7, 8),
+      (start + 4, 1), (start + 11, 1), (start + 12, 62), (start + 13, 1),
+    ]
+    for (index, value) in mutations {
+      var changed = good
+      changed[index] = value
+      XCTAssertThrowsError(try JPEGContainer.verify(changed, profile: profile))
+      XCTAssertThrowsError(try JPEGContainer.sanitized(changed, profile: profile))
+    }
+  }
+}

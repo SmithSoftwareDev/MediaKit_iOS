@@ -43,12 +43,16 @@ enum JPEGContainer {
         guard !verifying else { throw invalid }
       case 0xc0, 0xc4, 0xdb, 0xdd, 0xda:
         if marker == 0xc0 {
-          guard !frame, count == 17, bytes[cursor + 4] == 8, bytes[cursor + 9] == 3
+          guard !frame, count == 17, bytes[cursor + 4] == 8, bytes[cursor + 9] == 3,
+            (1...2048).contains(Int(bytes[cursor + 5]) * 256 + Int(bytes[cursor + 6])),
+            (1...2048).contains(Int(bytes[cursor + 7]) * 256 + Int(bytes[cursor + 8]))
           else { throw invalid }
           frame = true
         }
         if marker == 0xda {
-          guard frame, count == 12, next < end else { throw invalid }
+          guard frame, count == 12, next < end, bytes[cursor + 4] == 3,
+            bytes[(next - 3)..<next].elementsEqual([0, 63, 0])
+          else { throw invalid }
           // Only byte stuffing and restart markers can occur in the entropy stream.
           var index = next
           while index < end {

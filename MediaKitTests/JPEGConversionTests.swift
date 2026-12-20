@@ -233,3 +233,124 @@ final class JPEGConversionTests: XCTestCase {
     XCTAssertEqual(try files.contentsOfDirectory(atPath: folder.path).count, 3)
   }
 }
+
+extension JPEGConversionTests {
+  // Check the stored raster, the plan, then the displayed pixels of a newly
+  // reopened JPEG. A reflected full-size image can have the right dimensions
+  // even when the reflection has accidentally been applied twice.
+  private func checkTransform(_ fixture: ConversionFixtures.Transform, large: Bool) throws {
+    let bytes = try fixture.fixture(large: large)
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+    let tags = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    let reported = ImageInspector.integer(tags[kCGImagePropertyOrientation])
+    let raw = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let stored = try quadrants(raw)
+    var thumbnail = "none"
+    if large {
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: false,
+        kCGImageSourceThumbnailMaxPixelSize: 2064,
+      ]
+      let scaled = try XCTUnwrap(
+        CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary))
+      thumbnail = try quadrants(scaled)
+      XCTAssertTrue((2048...2064).contains(scaled.width))
+      XCTAssertEqual(thumbnail, "RGBY")
+    }
+    let turn = fixture.rotation.map(Int.init) ?? -1
+    let axis = fixture.mirror.map(Int.init) ?? -1
+    // Only controlled numeric properties and four synthetic color classifications.
+    print("MKGeometry r=\(turn) m=\(axis) tag=\(reported ?? -1) raw=\(stored) thumb=\(thumbnail)")
+    XCTAssertEqual(stored, "RGBY")
+    if let reported { XCTAssertEqual(reported, fixture.exif) }
+    let inspected = try ImageInspector.inspect(data: bytes)
+    XCTAssertEqual(inspected.source.orientation.rawValue, fixture.exif)
+    XCTAssertEqual(inspected.plan.orientationToApply.rawValue, fixture.exif)
+    let long = large ? 2048 : 128
+    let short = large ? 128 : 64
+    let expected = PixelDimensions(
+      width: fixture.exif >= 5 ? short : long, height: fixture.exif >= 5 ? long : short)
+    XCTAssertEqual(inspected.plan.output.dimensions, expected)
+    let output = try JPEGConverter.convert(inspected)
+    XCTAssertEqual(output.dimensions, expected)
+    XCTAssertEqual(try quadrants(reopen(output)), fixture.pixels)
+    XCTAssertEqual(inspected.snapshot, bytes)
+  }
+
+  func testFullSizeHEIFTransformsFromContainerThroughJPEG() {
+    for sample in ConversionFixtures.transforms + ConversionFixtures.mirrorsOnly {
+      XCTAssertNoThrow(try checkTransform(sample, large: false))
+    }
+  }
+
+  func testResizedHEIFTransformsFromThumbnailThroughJPEG() {
+    for sample in ConversionFixtures.transforms {
+      XCTAssertNoThrow(try checkTransform(sample, large: true))
+    }
+  }
+
+  func testMatchingEmbeddedExifAppliesOnceAndConflictStopsInspection() throws {
+    for value in [ConversionFixtures.taggedBE, ConversionFixtures.taggedLE] {
+      let selection = try input(value)
+      XCTAssertEqual(selection.plan.orientationToApply, .leftMirrored)
+      XCTAssertEqual(try quadrants(reopen(JPEGConverter.convert(selection))), "RBGY")
+    }
+    var conflicting = try XCTUnwrap(Data(base64Encoded: ConversionFixtures.taggedBE))
+    conflicting[conflicting.endIndex - 7] = 7
+    XCTAssertThrowsError(try ImageInspector.inspect(data: conflicting)) {
+      XCTAssertEqual($0 as? InspectionError, .rejected(.unknownOrientation))
+    }
+  }
+
+  func testReadAtSnapshotLimitAndRejectOneExtraByte() throws {
+    var bytes = try XCTUnwrap(Data(base64Encoded: ConversionFixtures.largeMirror))
+    let padding = ImageInspector.byteLimit - bytes.count
+    var size = UInt32(padding).bigEndian
+    withUnsafeBytes(of: &size) { bytes.append(contentsOf: $0) }
+    bytes.append(contentsOf: "free".utf8)
+    bytes.append(Data(count: padding - 8))
+    XCTAssertEqual(bytes.count, 32 * 1024 * 1024)
+    let selection = try ImageInspector.inspect(data: bytes)
+    let output = try JPEGConverter.convert(selection)
+    XCTAssertEqual(try quadrants(reopen(output)), "BYRG")
+    XCTAssertEqual(selection.snapshot, bytes)
+    bytes.append(0)
+    XCTAssertThrowsError(try ImageInspector.inspect(data: bytes)) {
+      XCTAssertEqual($0 as? InspectionError, .tooLarge)
+    }
+  }
+
+  func testTwoLocalDocumentWritesReopenAndPreserveReadOnlyOriginal() async throws {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
+    try files.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("source.heic")
+    let original = try XCTUnwrap(Data(base64Encoded: ConversionFixtures.taggedBE))
+    try original.write(to: url, options: .withoutOverwriting)
+    try files.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+    let modified = try url.resourceValues(forKeys: [.contentModificationDateKey])
+      .contentModificationDate
+    let selection = try await ImageInspector.inspect(url)
+    let output = try JPEGConverter.convert(selection)
+    let names = [output.name, JPEGOutput.newName()]
+    XCTAssertEqual(Set(names).count, 2)
+    for name in names {
+      let destination = folder.appendingPathComponent(name + ".jpg")
+      XCTAssertFalse(files.fileExists(atPath: destination.path))
+      try JPEGDocument(output).wrapper().write(
+        to: destination, options: .atomic, originalContentsURL: nil)
+      let saved = try Data(contentsOf: destination)
+      XCTAssertEqual(saved, output.bytes)
+      XCTAssertEqual(
+        try quadrants(reopen(JPEGOutput(bytes: saved, dimensions: output.dimensions))), "RBGY")
+      XCTAssertEqual(try Data(contentsOf: url), original)
+      XCTAssertEqual(
+        try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+        modified)
+    }
+    XCTAssertEqual(try files.contentsOfDirectory(atPath: folder.path).count, 3)
+  }
+}

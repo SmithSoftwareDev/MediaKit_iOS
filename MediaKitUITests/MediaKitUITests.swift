@@ -96,3 +96,62 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertTrue(app.buttons["chooseImage"].isEnabled)
   }
 }
+
+#if targetEnvironment(simulator)
+  extension MediaKitUITests {
+    @MainActor
+    func testSaveTwoLocalCopiesThroughFiles() throws {
+      let app = launch(SyntheticImage.heic)
+      let convert = app.buttons["convertJPEG"]
+      XCTAssertTrue(convert.waitForExistence(timeout: 10))
+      convert.tap()
+      let present = app.buttons["saveJPEG"]
+      let confirmed = app.staticTexts.matching(
+        NSPredicate(
+          format: "identifier == %@ AND label == %@", "saveStatus", "Files confirmed the save.")
+      ).firstMatch
+
+      for _ in 0..<2 {
+        guard present.waitForExistence(timeout: 10), present.isEnabled else {
+          XCTFail("Missing enabled export control")
+          return
+        }
+        present.tap()
+        let local = app.navigationBars["On My iPhone"]
+        let save = app.buttons["Save"].firstMatch
+        guard save.waitForExistence(timeout: 10) else {
+          XCTFail("Missing Files save action")
+          return
+        }
+        // Never commit an export into an unconfirmed provider or a cloud location.
+        if !local.waitForExistence(timeout: 2) {
+          let location = app.staticTexts["On My iPhone"].firstMatch
+          if !location.exists {
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            guard back.exists, ["Back", "Browse", "Locations"].contains(back.label) else {
+              XCTFail("The local Files destination could not be established")
+              return
+            }
+            back.tap()
+          }
+          guard location.waitForExistence(timeout: 5) else {
+            XCTFail("On My iPhone unavailable")
+            return
+          }
+          location.tap()
+        }
+        guard local.waitForExistence(timeout: 5), save.isHittable, save.isEnabled else {
+          XCTFail("Expected writable On My iPhone destination")
+          return
+        }
+        save.tap()
+        guard save.waitForNonExistence(timeout: 10), confirmed.waitForExistence(timeout: 10) else {
+          XCTFail("Files did not confirm a new copy")
+          return
+        }
+      }
+      XCTAssertTrue(present.isEnabled)
+      try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+    }
+  }
+#endif

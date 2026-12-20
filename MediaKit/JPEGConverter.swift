@@ -19,7 +19,8 @@ enum JPEGConverter {
       checked.source == selection.source, checked.plan == selection.plan
     else { throw ConversionError.invalidSource }
     try Task.checkCancellation()
-    let image = try render(checked)
+    // Release decoder temporaries before encoding and reopening the output.
+    let image = try autoreleasepool { try render(checked) }
     try Task.checkCancellation()
     return try finish(image, plan: checked.plan, encode: encode)
   }
@@ -28,7 +29,7 @@ enum JPEGConverter {
     _ image: CGImage, plan: ImageConversionPlan,
     encode: (CGImage, Double) throws -> Data = JPEGConverter.encode
   ) throws -> JPEGOutput {
-    let encoded = try encode(image, plan.output.quality)
+    let encoded = try autoreleasepool { try encode(image, plan.output.quality) }
     try Task.checkCancellation()
     guard let profile = sRGBProfile else { throw ConversionError.render }
     let clean = try JPEGContainer.sanitized(encoded, profile: profile)
@@ -51,6 +52,7 @@ enum JPEGConverter {
     let size = inspection.plan.output.dimensions
     let original = inspection.source.dimensions
     let edge = max(size.width, size.height)
+    let decodeLimit = min(max(original.width, original.height), edge + 16)
     let raster: CGImage?
     if max(original.width, original.height) > edge {
       // Decode from the primary image, never an embedded thumbnail. Leave the
@@ -58,7 +60,7 @@ enum JPEGConverter {
       let options: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: false,
-        kCGImageSourceThumbnailMaxPixelSize: min(max(original.width, original.height), edge + 16),
+        kCGImageSourceThumbnailMaxPixelSize: decodeLimit,
         kCGImageSourceShouldCacheImmediately: true,
       ]
       raster = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
@@ -68,7 +70,7 @@ enum JPEGConverter {
     }
     guard let raster, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
       raster.width <= original.width, raster.height <= original.height,
-      max(raster.width, raster.height) >= edge,
+      (edge...decodeLimit).contains(max(raster.width, raster.height)),
       min(raster.width, raster.height) >= min(size.width, size.height),
       abs(raster.width * original.height - raster.height * original.width)
         <= max(original.width, original.height),

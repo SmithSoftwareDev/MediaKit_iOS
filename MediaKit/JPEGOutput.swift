@@ -5,7 +5,9 @@ import MediaKitCore
 struct JPEGOutput: Equatable, Sendable {
   let bytes: Data
   let dimensions: PixelDimensions
-  let name = "MediaKit-\(UUID().uuidString)"
+  let name = JPEGOutput.newName()
+
+  static func newName() -> String { "MediaKit-\(UUID().uuidString)" }
 }
 
 enum ConversionError: Error, Equatable {
