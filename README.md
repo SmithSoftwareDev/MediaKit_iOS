@@ -92,10 +92,12 @@ project uses example identifiers and has no distribution signing team.
 
 Run **Product → Test** for native tests. Tests use disposable files and synthetic
 HEIC and PNG bytes. The UI tests supply fixtures only to debug simulator
-builds. The simulator save test expects an English, disposable simulator with
-**On My iPhone** available and leaves two synthetic JPEGs there on success.
-Use a fresh simulator for qualification. Confirm third-party and iCloud exports,
-low-memory behavior and device performance separately.
+builds. Use a fresh, disposable English simulator for Files tests. The save test
+checks the active **On My iPhone** location before using Save. If Save is
+unavailable there, it looks for an empty **MediaKit Local Test** folder inside
+that location. You can create the folder in Files before running the tests.
+The test leaves two synthetic JPEGs in the selected local destination on success.
+Third-party providers, iCloud Drive and device performance need separate checks.
 
 Run the dependency-free portable planner tests from the repository root.
 
