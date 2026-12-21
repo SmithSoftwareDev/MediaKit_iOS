@@ -1,0 +1,107 @@
+name: MediaKit Phase 3R local Files qualification
+run-name: Local Files and all 50 tests fb26df34355b · run ${{ github.run_id }}
+on:
+  push:
+    branches: [qualification/phase-3r-files-fb26df34355b]
+
+permissions: {}
+concurrency:
+  group: phase-3r-files-fb26df34355b
+  cancel-in-progress: false
+
+env:
+  APP_COMMIT: fb26df34355b104d8fbee31894f355f655d36cc3
+  APP_TREE: 0954e38b6f34cc6cc4565a3181544bfb0fa166c2
+  GIT_TERMINAL_PROMPT: '0'
+
+jobs:
+  simulator:
+    if: >-
+      github.repository == 'SmithSoftwareDev/MediaKit_iOS' &&
+      github.event.repository.visibility == 'public' &&
+      github.event.repository.private == false &&
+      github.event.created == true && github.run_attempt == '1'
+    permissions:
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify the pinned parent and isolate the CI tools
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "Run $GITHUB_RUN_ID · CI $GITHUB_SHA · candidate $APP_COMMIT · tree $APP_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          git init -q .
+          printf '#!/bin/sh\nprintf "%%s\\n" "$READ_TOKEN"\n' > "$RUNNER_TEMP/read-askpass"
+          chmod 700 "$RUNNER_TEMP/read-askpass"
+          stage=fetch
+          for try in 1 2 3; do
+            if GIT_ASKPASS="$RUNNER_TEMP/read-askpass" git -c http.version=HTTP/1.1 fetch \
+              --quiet --depth=2 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
+              "$GITHUB_REF" 2> "$RUNNER_TEMP/fetch.log"; then
+              stage=verify
+              break
+            fi
+            sleep "$((try * 2))"
+          done
+          unset READ_TOKEN
+          if test "$stage" = fetch; then
+            python3 - <<'PY'
+          import json, os, pathlib, re
+          path = pathlib.Path(os.environ["RUNNER_TEMP"])
+          error = (path / "fetch.log").read_text(errors="replace")
+          matches = re.findall(r"40[01349]|5\d\d|resolve host|authentication|timeout|not found|remote ref|SSL|certificate|early EOF|RPC failed|could not read|not a git repository|permission denied|unknown option", error, re.I)
+          print("Pinned checkout failed", matches[:10])
+          PY
+            exit 1
+          fi
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD^)" = "$APP_COMMIT"
+          test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
+          test "$(git diff --name-only "$APP_COMMIT" FETCH_HEAD | LC_ALL=C sort)" = "$(printf '%s\n' \
+            .github/qualification/collect.py \
+            .github/qualification/exports.py .github/qualification/reopen.swift \
+            .github/qualification/toolchain.py .github/workflows/qualify-phase-3r.yml)"
+          for script in toolchain.py collect.py exports.py reopen.swift; do
+            git show "FETCH_HEAD:.github/qualification/$script" > "$RUNNER_TEMP/$script"
+          done
+          git checkout -q --detach "$APP_COMMIT"
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          test -z "$(git status --porcelain -- MediaKit MediaKitTests MediaKitUITests MediaKit.xcodeproj Packages)"
+
+      - name: Check the selected Xcode, Swift and simulator
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/toolchain.py" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare an empty local simulator test folder
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/exports.py" prepare | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the unmodified scheme and collect every required test
+        id: suite
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$APP_TREE"
+          test -z "$(git status --porcelain)"
+          status=0
+          xcodebuild test -project MediaKit.xcodeproj -scheme MediaKit -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -destination-timeout 120 \
+            -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/Derived" \
+            -resultBundlePath "$RUNNER_TEMP/suite.xcresult" > "$RUNNER_TEMP/suite.log" 2>&1 || status=$?
+          python3 "$RUNNER_TEMP/collect.py" "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Reopen both local simulator exports on the host
+        if: >-
+          !cancelled() && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure')
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/exports.py" verify | tee -a "$GITHUB_STEP_SUMMARY"
