@@ -1,6 +1,34 @@
 import CoreGraphics
 import XCTest
 
+// Only static roles and numeric counts enter the public diagnostic channel.
+// Activities also survive when the test runner omits stdout from its log.
+private func traceUI(_ marker: String) {
+  print(marker)
+  XCTContext.runActivity(named: marker) { _ in }
+}
+
+private func recordAuditIssue(_ issue: XCUIAccessibilityAuditIssue, screen: String) {
+  let role: String
+  switch issue.element?.identifier {
+  case "chooseImage": role = "choose"
+  case "convertJPEG": role = "convert"
+  case "ready": role = "ready"
+  case "jpegDimensions": role = "dimensions"
+  case "jpegSize": role = "size"
+  case "saveStatus": role = "status"
+  case "saveJPEG": role = "save"
+  case "discardJPEG": role = "discard"
+  case nil: role = "none"
+  default: role = "other"
+  }
+  let detection = issue.auditType.contains(.elementDetection)
+  let description = issue.auditType.contains(.sufficientElementDescription)
+  traceUI(
+    "MKAudit screen=\(screen) detection=\(detection ? 1 : 0) description=\(description ? 1 : 0) role=\(role)"
+  )
+}
+
 final class MediaKitUITests: XCTestCase {
   @MainActor
   private func launch(_ image: String? = nil) -> XCUIApplication {
@@ -17,13 +45,17 @@ final class MediaKitUITests: XCTestCase {
     let choose = app.buttons["chooseImage"]
     XCTAssertTrue(choose.waitForExistence(timeout: 10))
     XCTAssertEqual(choose.label, "Choose image")
+    let presenter = app.buttons.matching(identifier: "chooseImage")
+    XCTAssertNotNil(stable(presenter))
+    XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
     choose.tap()
-    guard let dismiss = dismissal(in: app) else {
+    guard let dismiss = dismissal(in: app, flow: "import") else {
       XCTFail("Missing Files dismissal control")
       return
     }
     dismiss.tap()
     XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+    XCTAssertNotNil(stable(presenter, timeout: 5))
     XCTAssertTrue(choose.isHittable)
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["rejected"].exists)
@@ -42,7 +74,10 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertTrue(app.buttons["convertJPEG"].isEnabled)
     XCTAssertEqual(app.buttons["convertJPEG"].label, "Convert to JPEG")
     XCTAssertFalse(app.buttons["saveJPEG"].exists)
-    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription]) {
+      recordAuditIssue($0, screen: "preview")
+      return false
+    }
   }
 
   @MainActor
@@ -57,7 +92,10 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertTrue(app.buttons["chooseImage"].isEnabled)
     XCTAssertFalse(app.buttons["convertJPEG"].exists)
     XCTAssertFalse(app.buttons["saveJPEG"].exists)
-    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription]) {
+      recordAuditIssue($0, screen: "rejected")
+      return false
+    }
   }
 
   // Bind by index only after checking the full set. A hidden duplicate must
@@ -105,11 +143,52 @@ final class MediaKitUITests: XCTestCase {
   }
 
   @MainActor
-  private func dismissal(in app: XCUIApplication) -> XCUIElement? {
-    let labels = ["Cancel", "Close"]
-    let matches = app.buttons.matching(NSPredicate(format: "label IN %@", labels as NSArray))
-    guard matches.element(boundBy: 0).waitForExistence(timeout: 10) else { return nil }
-    return stable(sheetButtons(app, labels: labels))
+  private func dismissButtons(_ app: XCUIApplication) -> XCUIElementQuery {
+    app.buttons.matching(dismissPredicate)
+  }
+
+  private var dismissPredicate: NSPredicate {
+    let names = ["Cancel", "Close"] as NSArray
+    return NSPredicate(format: "label IN %@ OR identifier IN %@", names, names)
+  }
+
+  @MainActor
+  private func traceSheet(_ app: XCUIApplication, flow: String) {
+    let names = ["Cancel", "Close"] as NSArray
+    let scopes = [
+      ("all", app.buttons),
+      ("dismiss", dismissButtons(app)),
+      ("label", app.buttons.matching(NSPredicate(format: "label IN %@", names))),
+      ("identifier", app.buttons.matching(NSPredicate(format: "identifier IN %@", names))),
+      ("navigation", app.navigationBars.buttons.matching(dismissPredicate)),
+      ("toolbar", app.toolbars.buttons.matching(dismissPredicate)),
+      ("sheet", app.sheets.buttons.matching(dismissPredicate)),
+      ("other", app.otherElements.matching(dismissPredicate)),
+      ("save", app.buttons.matching(identifier: "Save")),
+    ]
+    for (scope, query) in scopes {
+      let nodes = query.allElementsBoundByIndex.filter { $0.exists }
+      let enabled = nodes.filter { $0.isEnabled }
+      let usable = enabled.filter { !$0.frame.isEmpty && $0.isHittable }
+      traceUI(
+        "MKSheet flow=\(flow) scope=\(scope) matches=\(nodes.count) enabled=\(enabled.count) actionable=\(usable.count)"
+      )
+    }
+  }
+
+  @MainActor
+  private func dismissal(in app: XCUIApplication, flow: String) -> XCUIElement? {
+    // Re-evaluate all descendant buttons as Files moves between containers.
+    // Keep the former 10s existence + 10s stability budget, without a
+    // label-only gate that can never admit an identifier-only button.
+    guard let control = stable(dismissButtons(app), timeout: 20) else {
+      traceSheet(app, flow: flow)
+      return nil
+    }
+    let label = ["Cancel", "Close"].contains(control.label)
+    let identifier = ["Cancel", "Close"].contains(control.identifier)
+    traceUI("MKDismiss flow=\(flow) label=\(label ? 1 : 0) identifier=\(identifier ? 1 : 0)")
+    return control
   }
 
   @MainActor
@@ -133,6 +212,7 @@ final class MediaKitUITests: XCTestCase {
     let folder = "MediaKit Local Test"
     let save = app.buttons.matching(identifier: "Save")
     guard save.element(boundBy: 0).waitForExistence(timeout: 10) else {
+      traceSheet(app, flow: "save")
       XCTFail("Missing Files save action")
       return nil
     }
@@ -215,14 +295,18 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertFalse(app.staticTexts["jpegSize"].label.isEmpty)
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertFalse(convert.exists)
-    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+    try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription]) {
+      recordAuditIssue($0, screen: "ready")
+      return false
+    }
     let presenter = app.buttons.matching(identifier: "saveJPEG")
     guard let launchSheet = stable(presenter) else {
       XCTFail("Export control never became actionable")
       return
     }
+    XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
     launchSheet.tap()
-    guard let dismiss = dismissal(in: app) else {
+    guard let dismiss = dismissal(in: app, flow: "export") else {
       XCTFail("The Files export sheet did not present a unique dismissal control")
       return
     }
@@ -286,7 +370,24 @@ final class MediaKitUITests: XCTestCase {
         }
       }
       XCTAssertTrue(present.isEnabled)
-      try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription])
+      // A save callback and an enabled button alone cannot identify which
+      // accessibility hierarchy is still presented. Require the returned UI
+      // across two samples and audit the full screen even if readiness fails.
+      let status = app.staticTexts.matching(identifier: "saveStatus")
+      let sheetSave = app.buttons.matching(identifier: "Save")
+      let backInApp = stable(app.buttons.matching(identifier: "saveJPEG"), timeout: 5) {
+        confirmed.exists && status.count == 1 && app.buttons["discardJPEG"].isEnabled
+          && self.actionable(sheetSave).isEmpty && self.actionable(self.dismissButtons(app)).isEmpty
+      }
+      if backInApp == nil { traceSheet(app, flow: "saved") }
+      XCTAssertNotNil(backInApp, "Post-save application controls did not settle")
+      traceUI(
+        "MKSaved settled=\(backInApp == nil ? 0 : 1) confirmed=\(confirmed.exists ? 1 : 0) statuses=\(status.count)"
+      )
+      try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription]) {
+        recordAuditIssue($0, screen: "saved")
+        return false
+      }
     }
   }
 #endif
