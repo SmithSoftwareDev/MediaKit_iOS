@@ -31,24 +31,65 @@ private func recordAuditIssue(_ issue: XCUIAccessibilityAuditIssue, screen: Stri
 
 final class MediaKitUITests: XCTestCase {
   @MainActor
-  private func launch(_ image: String? = nil) -> XCUIApplication {
+  private func launch(_ image: String? = nil, flow: String? = nil) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     if let image { app.launchEnvironment["MEDIAKIT_TEST_IMAGE"] = image }
+    if let flow { app.launchEnvironment["MEDIAKIT_UI_PROBE"] = flow }
     app.launch()
     return app
   }
 
+  // Capture state only. Never activate Files, touch another process's UI or
+  // infer a sheet solely from the fact that the presenter was tapped.
+  @MainActor
+  private func transition(_ app: XCUIApplication, _ flow: String, _ step: String) {
+    let active = app.state == .runningForeground
+    traceUI("MKStep flow=\(flow) step=\(step) active=\(active ? 1 : 0)")
+    if ["presenter", "returned", "confirmed"].contains(step) {
+      XCTAssertTrue(active, "MediaKit was not in the foreground")
+    }
+  }
+
+  @MainActor
+  private func hierarchy(_ app: XCUIApplication, _ flow: String) {
+    let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+    let foreground = files.state == .runningForeground
+    let snapshot = try? app.snapshot()
+    var pending = snapshot?.children ?? []
+    var windows = 0
+    var alerts = 0
+    var bars = 0
+    var sheets = 0
+    while let node = pending.popLast() {
+      switch node.elementType {
+      case .window: windows += 1
+      case .alert: alerts += 1
+      case .navigationBar, .toolbar: bars += 1
+      case .sheet: sheets += 1
+      default: break
+      }
+      pending.append(contentsOf: node.children)
+    }
+    let flags = "files=\(foreground ? 1 : 0) snapshot=\(snapshot == nil ? 0 : 1)"
+    traceUI(
+      "MKContext flow=\(flow) \(flags) windows=\(windows) alerts=\(alerts) bars=\(bars) sheets=\(sheets)"
+    )
+  }
+
   @MainActor
   func testOpenFilesAndCancel() {
-    let app = launch()
+    traceUI("MKBegin flow=import")
+    let app = launch(flow: "import")
     let choose = app.buttons["chooseImage"]
     XCTAssertTrue(choose.waitForExistence(timeout: 10))
     XCTAssertEqual(choose.label, "Choose image")
     let presenter = app.buttons.matching(identifier: "chooseImage")
     XCTAssertNotNil(stable(presenter))
     XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
+    transition(app, "import", "presenter")
     choose.tap()
+    transition(app, "import", "tapped")
     guard let dismiss = dismissal(in: app, flow: "import") else {
       XCTFail("Missing Files dismissal control")
       return
@@ -56,6 +97,8 @@ final class MediaKitUITests: XCTestCase {
     dismiss.tap()
     XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
     XCTAssertNotNil(stable(presenter, timeout: 5))
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    transition(app, "import", "returned")
     XCTAssertTrue(choose.isHittable)
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["rejected"].exists)
@@ -63,6 +106,7 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   func testSupportedPlanIsClearlyLabeledAsPreview() throws {
+    traceUI("MKBegin flow=preview")
     let app = launch(SyntheticImage.heic)
     let preview = app.descendants(matching: .any)["preview"]
     XCTAssertTrue(preview.waitForExistence(timeout: 10))
@@ -82,6 +126,7 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   func testUnsupportedImageHasReadableReasonAndNoPlan() throws {
+    traceUI("MKBegin flow=rejected")
     let app = launch(SyntheticImage.png)
     let rejected = app.descendants(matching: .any)["rejected"]
     XCTAssertTrue(rejected.waitForExistence(timeout: 10))
@@ -98,8 +143,8 @@ final class MediaKitUITests: XCTestCase {
     }
   }
 
-  // Bind by index only after checking the full set. A hidden duplicate must
-  // never win just because it comes first in the accessibility tree.
+  // Never combine a label, identifier and frame from three different
+  // generations of a moving view. Hittability still needs a live element.
   @MainActor
   private func actionable(_ query: XCUIElementQuery) -> [XCUIElement] {
     query.allElementsBoundByIndex.filter {
@@ -115,31 +160,41 @@ final class MediaKitUITests: XCTestCase {
     let deadline = ProcessInfo.processInfo.systemUptime + timeout
     var previous: (String, String, CGRect)?
     repeat {
-      let controls = actionable(query)
-      if controls.count == 1, let control = controls.first, whilePresented() {
-        let current = (control.identifier, control.label, control.frame)
-        if let previous, previous == current { return control }
+      let start = ProcessInfo.processInfo.systemUptime
+      var complete = true
+      var controls: [(XCUIElement, String, String, CGRect)] = []
+      for element in query.allElementsBoundByIndex {
+        guard let snapshot = try? element.snapshot() else {
+          complete = false
+          break
+        }
+        if snapshot.isEnabled && !snapshot.frame.isEmpty && element.isHittable {
+          controls.append((element, snapshot.identifier, snapshot.label, snapshot.frame))
+        }
+      }
+      let eligible = complete && controls.count == 1 && whilePresented()
+      let now = ProcessInfo.processInfo.systemUptime
+      if now - start > 1 || !complete || now >= deadline {
+        let elapsed = min(999999, Int((now - start) * 1000))
+        traceUI("MKPoll ms=\(elapsed) complete=\(complete ? 1 : 0) late=\(now >= deadline ? 1 : 0)")
+      }
+      guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+      if eligible, let (element, identifier, label, frame) = controls.first {
+        let current = (identifier, label, frame)
+        if let previous, previous == current { return element }
         previous = current
       } else {
         previous = nil
       }
       RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
     } while ProcessInfo.processInfo.systemUptime < deadline
-    let nodes = query.allElementsBoundByIndex.filter { $0.exists }
-    let enabled = nodes.filter { $0.isEnabled }.count
-    print("MKFiles matches=\(nodes.count) enabled=\(enabled) actionable=\(actionable(query).count)")
+    traceUI("MKPoll exhausted")
     return nil
   }
 
   @MainActor
-  private func sheetButtons(_ app: XCUIApplication, labels: [String]) -> XCUIElementQuery {
-    let exact = NSPredicate(
-      format: "label IN %@ OR identifier IN %@", labels as NSArray, labels as NSArray)
-    let navigation = app.navigationBars.buttons.matching(exact)
-    if !actionable(navigation).isEmpty { return navigation }
-    let toolbar = app.toolbars.buttons.matching(exact)
-    if !actionable(toolbar).isEmpty { return toolbar }
-    return app.buttons.matching(exact)
+  private func saveButtons(_ app: XCUIApplication) -> XCUIElementQuery {
+    app.buttons.matching(NSPredicate(format: "label == %@ OR identifier == %@", "Save", "Save"))
   }
 
   @MainActor
@@ -154,6 +209,8 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   private func traceSheet(_ app: XCUIApplication, flow: String) {
+    transition(app, flow, "missing")
+    hierarchy(app, flow)
     let names = ["Cancel", "Close"] as NSArray
     let scopes = [
       ("all", app.buttons),
@@ -164,7 +221,7 @@ final class MediaKitUITests: XCTestCase {
       ("toolbar", app.toolbars.buttons.matching(dismissPredicate)),
       ("sheet", app.sheets.buttons.matching(dismissPredicate)),
       ("other", app.otherElements.matching(dismissPredicate)),
-      ("save", app.buttons.matching(identifier: "Save")),
+      ("save", saveButtons(app)),
     ]
     for (scope, query) in scopes {
       let nodes = query.allElementsBoundByIndex.filter { $0.exists }
@@ -181,12 +238,21 @@ final class MediaKitUITests: XCTestCase {
     // Re-evaluate all descendant buttons as Files moves between containers.
     // Keep the former 10s existence + 10s stability budget, without a
     // label-only gate that can never admit an identifier-only button.
-    guard let control = stable(dismissButtons(app), timeout: 20) else {
+    let ready = stable(dismissButtons(app), timeout: 20) {
+      flow == "import" || self.saveButtons(app).count == 1
+    }
+    guard let control = ready else {
       traceSheet(app, flow: flow)
       return nil
     }
-    let label = ["Cancel", "Close"].contains(control.label)
-    let identifier = ["Cancel", "Close"].contains(control.identifier)
+    transition(app, flow, "dismissible")
+    hierarchy(app, flow)
+    guard let snapshot = try? control.snapshot(), snapshot.isEnabled, !snapshot.frame.isEmpty,
+      control.isHittable, actionable(dismissButtons(app)).count == 1
+    else { return nil }
+    let label = ["Cancel", "Close"].contains(snapshot.label)
+    let identifier = ["Cancel", "Close"].contains(snapshot.identifier)
+    guard label || identifier else { return nil }
     traceUI("MKDismiss flow=\(flow) label=\(label ? 1 : 0) identifier=\(identifier ? 1 : 0)")
     return control
   }
@@ -210,13 +276,14 @@ final class MediaKitUITests: XCTestCase {
   private func localSave(_ app: XCUIApplication, enteredFolder: inout Bool) -> XCUIElement? {
     let root = "On My iPhone"
     let folder = "MediaKit Local Test"
-    let save = app.buttons.matching(identifier: "Save")
+    let save = saveButtons(app)
     guard save.element(boundBy: 0).waitForExistence(timeout: 10) else {
       traceSheet(app, flow: "save")
       XCTFail("Missing Files save action")
       return nil
     }
     // The save action may enter the tree before Files restores its directory.
+    hierarchy(app, "save")
     let deadline = ProcessInfo.processInfo.systemUptime + 2
     while !title(root, in: app) && !(enteredFolder && title(folder, in: app))
       && ProcessInfo.processInfo.systemUptime < deadline
@@ -243,7 +310,7 @@ final class MediaKitUITests: XCTestCase {
     }
 
     if !enteredFolder || !title(folder, in: app) {
-      let localAction = sheetButtons(app, labels: ["Save"])
+      let localAction = saveButtons(app)
       if !enteredFolder,
         let rootSave = stable(
           localAction, timeout: 5, whilePresented: { self.title(root, in: app) })
@@ -270,7 +337,7 @@ final class MediaKitUITests: XCTestCase {
       enteredFolder = true
     }
 
-    let inside = sheetButtons(app, labels: ["Save"])
+    let inside = saveButtons(app)
     guard let action = stable(inside, timeout: 5, whilePresented: { self.title(folder, in: app) })
     else {
       XCTFail("Expected a writable dedicated local Files folder")
@@ -282,7 +349,8 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   func testConvertVerifyOpenExporterCancelAndDiscard() throws {
-    let app = launch(SyntheticImage.heic)
+    traceUI("MKBegin flow=cancel")
+    let app = launch(SyntheticImage.heic, flow: "cancel")
     let convert = app.buttons["convertJPEG"]
     XCTAssertTrue(convert.waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["saveJPEG"].exists)
@@ -305,7 +373,9 @@ final class MediaKitUITests: XCTestCase {
       return
     }
     XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
+    transition(app, "export", "presenter")
     launchSheet.tap()
+    transition(app, "export", "tapped")
     guard let dismiss = dismissal(in: app, flow: "export") else {
       XCTFail("The Files export sheet did not present a unique dismissal control")
       return
@@ -313,6 +383,8 @@ final class MediaKitUITests: XCTestCase {
     dismiss.tap()
     XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
     XCTAssertNotNil(stable(presenter, timeout: 5))
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    transition(app, "export", "returned")
     XCTAssertTrue(save.isEnabled)
     XCTAssertTrue(app.staticTexts["saveStatus"].exists)
     XCTAssertFalse(app.staticTexts["saveStatus"].label.contains("confirmed"))
@@ -333,7 +405,8 @@ final class MediaKitUITests: XCTestCase {
   extension MediaKitUITests {
     @MainActor
     func testSaveTwoLocalCopiesThroughFiles() throws {
-      let app = launch(SyntheticImage.heic)
+      traceUI("MKBegin flow=save")
+      let app = launch(SyntheticImage.heic, flow: "save")
       let convert = app.buttons["convertJPEG"]
       XCTAssertTrue(convert.waitForExistence(timeout: 10))
       convert.tap()
@@ -344,23 +417,27 @@ final class MediaKitUITests: XCTestCase {
       ).element
 
       var enteredFolder = false
-      for _ in 0..<2 {
+      for index in 0..<2 {
+        let flow = index == 0 ? "first" : "second"
         guard present.waitForExistence(timeout: 10), present.isEnabled,
           let open = stable(app.buttons.matching(identifier: "saveJPEG"))
         else {
           XCTFail("Missing enabled export control")
           return
         }
+        transition(app, flow, "presenter")
         open.tap()
+        transition(app, flow, "tapped")
         guard let save = localSave(app, enteredFolder: &enteredFolder) else { return }
         // A previous save's confirmation must disappear before a new one counts.
         XCTAssertFalse(confirmed.exists)
-        guard save.isEnabled, save.isHittable,
+        guard save.isEnabled, save.isHittable, actionable(saveButtons(app)).count == 1,
           title(enteredFolder ? "MediaKit Local Test" : "On My iPhone", in: app)
         else {
           XCTFail("Expected writable On My iPhone destination")
           return
         }
+        transition(app, flow, "writable")
         save.tap()
         guard save.waitForNonExistence(timeout: 10), confirmed.waitForExistence(timeout: 10),
           stable(app.buttons.matching(identifier: "saveJPEG"), timeout: 5) != nil
@@ -368,13 +445,15 @@ final class MediaKitUITests: XCTestCase {
           XCTFail("Files did not confirm a new copy")
           return
         }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        transition(app, flow, "confirmed")
       }
       XCTAssertTrue(present.isEnabled)
       // A save callback and an enabled button alone cannot identify which
       // accessibility hierarchy is still presented. Require the returned UI
       // across two samples and audit the full screen even if readiness fails.
       let status = app.staticTexts.matching(identifier: "saveStatus")
-      let sheetSave = app.buttons.matching(identifier: "Save")
+      let sheetSave = saveButtons(app)
       let backInApp = stable(app.buttons.matching(identifier: "saveJPEG"), timeout: 5) {
         confirmed.exists && status.count == 1 && app.buttons["discardJPEG"].isEnabled
           && self.actionable(sheetSave).isEmpty && self.actionable(self.dismissButtons(app)).isEmpty

@@ -52,6 +52,9 @@ struct JPEGExportView: View {
         suggestedName = suggestedName == nil ? output.name : JPEGOutput.newName()
         message = "Choose a new location in Files to keep this JPEG."
         exporting = true
+        #if DEBUG && targetEnvironment(simulator)
+          PickerObservation.record("request")
+        #endif
       }
       .buttonStyle(.borderedProminent)
       .controlSize(.large)
@@ -61,13 +64,24 @@ struct JPEGExportView: View {
         .accessibilityIdentifier("discardJPEG")
     }
     .disabled(exporting)
+    #if DEBUG && targetEnvironment(simulator)
+      .onChange(of: exporting) { _, value in PickerObservation.binding(value) }
+    #endif
     .fileExporter(
       isPresented: $exporting, document: JPEGDocument(output),
       contentType: .jpeg, defaultFilename: (suggestedName ?? output.name) + ".jpg"
     ) { result in
       switch result {
-      case .success: message = "Files confirmed the save."
+      case .success:
+        #if DEBUG && targetEnvironment(simulator)
+          Task { @MainActor in PickerObservation.record("success") }
+        #endif
+        message = "Files confirmed the save."
       case .failure(let error):
+        #if DEBUG && targetEnvironment(simulator)
+          let cancelled = (error as? CocoaError)?.code == .userCancelled
+          Task { @MainActor in PickerObservation.record(cancelled ? "cancelled" : "failure") }
+        #endif
         if (error as? CocoaError)?.code == .userCancelled {
           message = "Save cancelled. The JPEG is still ready."
         } else {

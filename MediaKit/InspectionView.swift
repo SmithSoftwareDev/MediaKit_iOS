@@ -2,6 +2,11 @@ import MediaKitCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if DEBUG && targetEnvironment(simulator)
+  import Combine
+  import UIKit
+#endif
+
 struct InspectionView: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var choosing = false
@@ -18,6 +23,9 @@ struct InspectionView: View {
             .foregroundStyle(.secondary)
           Button {
             choosing = true
+            #if DEBUG && targetEnvironment(simulator)
+              PickerObservation.record("request")
+            #endif
           } label: {
             Label("Choose image", systemImage: "folder")
               .frame(maxWidth: .infinity, minHeight: 44)
@@ -76,16 +84,31 @@ struct InspectionView: View {
       }
       .navigationTitle("MediaKit")
       .onChange(of: scenePhase) { _, phase in
+        #if DEBUG && targetEnvironment(simulator)
+          PickerObservation.record(
+            phase == .active ? "active" : phase == .background ? "background" : "inactive")
+        #endif
         if phase == .background { model.cancel() }
       }
       .fileImporter(
         isPresented: $choosing, allowedContentTypes: [.image], allowsMultipleSelection: false
       ) {
         selection in
+        #if DEBUG && targetEnvironment(simulator)
+          Task { @MainActor in PickerObservation.record("importResult") }
+        #endif
         Task { await model.select(selection) }
       }
       #if DEBUG && targetEnvironment(simulator)
+        .onChange(of: choosing) { _, value in PickerObservation.binding(value) }
+        .onReceive(
+          NotificationCenter.default.publisher(
+            for: UIApplication.didReceiveMemoryWarningNotification)
+        ) { _ in
+          PickerObservation.record("memory")
+        }
         .task {
+          PickerObservation.record("launch")
           // UI tests supply only a tiny synthetic image. Exercise the real inspector and planner.
           guard let fixture = ProcessInfo.processInfo.environment["MEDIAKIT_TEST_IMAGE"],
             fixture.utf8.count < 4096, let data = Data(base64Encoded: fixture)
@@ -146,3 +169,67 @@ struct InspectionView: View {
     "\(size.width) × \(size.height) pixels"
   }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+  // Opt-in, disposable simulator probes. Never inspect document names, URLs,
+  // controller descriptions, errors or accessibility text. No view mutations.
+  @MainActor
+  enum PickerObservation {
+    private static let file: URL? = {
+      guard let flow = ProcessInfo.processInfo.environment["MEDIAKIT_UI_PROBE"],
+        ["import", "cancel", "save"].contains(flow)
+      else { return nil }
+      return FileManager.default.temporaryDirectory.appendingPathComponent("MKProbe-\(flow)")
+    }()
+    private static let start = ProcessInfo.processInfo.systemUptime
+    private static var rows = [String]()
+    private static var last = ""
+    private static var generation = 0
+
+    static func binding(_ value: Bool) {
+      guard file != nil else { return }
+      generation += 1
+      let id = generation
+      record(value ? "bound" : "cleared")
+      // Observe transitions without delaying a tap or driving the picker.
+      Task { @MainActor in
+        for index in 0..<(value ? 56 : 8) {
+          try? await Task.sleep(for: .milliseconds(index < 8 ? 125 : 500))
+          guard generation == id, !Task.isCancelled else { return }
+          record("sample")
+        }
+      }
+    }
+
+    static func record(_ event: String) {
+      guard let file, rows.count < 64 else { return }
+      let app = UIApplication.shared
+      let active = app.applicationState == .active
+      let windows = app.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+      let root = windows.first(where: { $0.isKeyWindow })?.rootViewController
+      var controller = root?.presentedViewController
+      while let next = controller?.presentedViewController { controller = next }
+      let kind: String
+      if let controller {
+        if controller is UIDocumentPickerViewController
+          || controller.children.contains(where: { $0 is UIDocumentPickerViewController })
+        {
+          kind = "picker"
+        } else {
+          kind = controller is UIAlertController ? "alert" : "other"
+        }
+      } else {
+        kind = root == nil ? "noRoot" : "none"
+      }
+      let attached = controller?.viewIfLoaded?.window != nil
+      let moving = controller?.isBeingPresented == true || controller?.isBeingDismissed == true
+      let state =
+        "active=\(active ? 1 : 0) controller=\(kind) attached=\(attached ? 1 : 0) moving=\(moving ? 1 : 0)"
+      if event == "sample" && state == last { return }
+      last = state
+      let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
+      rows.append("ms=\(elapsed) event=\(event) \(state)")
+      try? Data(rows.joined(separator: "\n").utf8).write(to: file, options: .atomic)
+    }
+  }
+#endif
