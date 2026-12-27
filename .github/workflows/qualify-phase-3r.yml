@@ -1,0 +1,125 @@
+name: MediaKit Phase 3R targeted UI qualification
+run-name: Phase 3R UI 14c8bfcbc174 · run ${{ github.run_id }}
+on:
+  push:
+    branches: [qualification/phase-3r-ui-14c8bfcbc174-ci3]
+
+permissions:
+  contents: read
+concurrency:
+  group: phase-3r-ui-14c8bfcbc174-ci3
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  APP_COMMIT: 14c8bfcbc174c9cfb5cc8685f68ad644ba427788
+  APP_TREE: 8a15a7502087a3afba6d228227026e0ef4a237f4
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  targeted:
+    if: >-
+      github.repository == 'SmithSoftwareDev/MediaKit_iOS' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.created == true && github.run_attempt == '1'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Verify exact candidate and isolate CI helpers
+        id: pinned
+        timeout-minutes: 3
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$GITHUB_JOB" = targeted
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = SmithSoftwareDev/MediaKit_iOS
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-ui-14c8bfcbc174-ci3
+          echo "Run $GITHUB_RUN_ID · CI $GITHUB_SHA · candidate $APP_COMMIT · tree $APP_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
+          git init -q .
+          printf '#!/bin/sh\nprintf "%%s\\n" "$READ_TOKEN"\n' > "$RUNNER_TEMP/read-askpass"
+          chmod 700 "$RUNNER_TEMP/read-askpass"
+          if ! GIT_ASKPASS="$RUNNER_TEMP/read-askpass" git -c http.version=HTTP/1.1 fetch \
+            --quiet --depth=3 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
+            "$GITHUB_REF" 2> "$RUNNER_TEMP/fetch.log"; then
+            echo "Pinned checkout unavailable"
+            exit 1
+          fi
+          unset READ_TOKEN
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$APP_COMMIT"
+          test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
+          test "$(git show -s --format=%P "$APP_COMMIT")" = fb26df34355b104d8fbee31894f355f655d36cc3
+          test "$(git rev-parse "$APP_COMMIT^^{tree}")" = 0954e38b6f34cc6cc4565a3181544bfb0fa166c2
+          test "$(git diff --no-renames --name-only "$APP_COMMIT^" "$APP_COMMIT")" = MediaKitUITests/MediaKitUITests.swift
+          files=(collect.py exports.py gate.py inventory.csv inventory.py native.py portable.py
+                 reopen.swift test_exports.py test_qualification.py toolchain.py)
+          expected=$(printf '.github/qualification/%s\n' "${files[@]}"
+                     printf '.github/workflows/qualify-phase-3r.yml\n')
+          test "$(git diff --no-renames --name-only "$APP_COMMIT" FETCH_HEAD | LC_ALL=C sort)" = "$expected"
+          mkdir "$RUNNER_TEMP/ci"
+          for file in "${files[@]}"; do
+            case "$file" in test_*|portable.py) continue ;; esac
+            git show "FETCH_HEAD:.github/qualification/$file" > "$RUNNER_TEMP/ci/$file"
+          done
+          git checkout -q --detach "$APP_COMMIT"
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          test -z "$(git status --porcelain)"
+          python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import gate; gate.context()' "$RUNNER_TEMP/ci"
+      - name: Record Xcode, Swift, SDKs, installed runtimes and selected iPhone
+        id: tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/toolchain.py" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build app and UI tests for this simulator
+        id: build
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/native.py" build | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare and bind a verified, empty local destination
+        id: prepare
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/exports.py" prepare | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run five UI methods with four audits and two genuine Files saves
+        id: tests
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' &&
+          steps.build.outcome == 'success' &&
+          (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure')
+        timeout-minutes: 25
+        env:
+          PREP_RESULT: ${{ steps.prepare.outcome }}
+        run: |
+          set -euo pipefail
+          if test "$PREP_RESULT" != success; then
+            echo "Preparation failed. Subsequent Files evidence is diagnostic only." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 -u "$RUNNER_TEMP/ci/native.py" test | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Reopen both local JPEGs and compare with the pinned HEIC
+        id: verify
+        if: >-
+          !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure')
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/exports.py" verify | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check targeted prerequisites and report UI evidence only
+        id: report
+        timeout-minutes: 2
+        if: ${{ !cancelled() && steps.pinned.outcome == 'success' }}
+        env:
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/gate.py" | tee -a "$GITHUB_STEP_SUMMARY"
