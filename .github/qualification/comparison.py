@@ -1,0 +1,111 @@
+"""Versioned, method-bound document picker observations. No unrestricted logs."""
+import json
+import re
+
+from inventory import CANCEL, require
+
+ROLES = ("button", "child", "wrapper")
+MS = r"([0-9]{1,7})"
+INDEX = r"([1-9][0-9]{0,2})"
+ROUTE = r"(button|child|wrapper)"
+BEGIN = re.compile(r"MKDiscover v=7 ms=" + MS)
+READ = re.compile(
+    r"MKScope v=7 stage=(first|second|fresh) i=" + INDEX + r" from=" + MS + r" to=" + MS
+    + r" owner=(navigation|toolbar|sheet) route=" + ROUTE
+    + r" witness=(save|field) semantic=(cancel|close|dismiss)"
+    + r" unique=1 same=1 active=1 alerts=0 presenter=0 hit=11 conflict=0")
+CHOSEN = re.compile(r"MKChosen v=7 i=" + INDEX + r" route=" + ROUTE)
+SELECTED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=selected")
+ACTION = re.compile(r"MKAct v=7 ms=" + MS)
+DONE = re.compile(r"MKDone v=7 ms=" + MS)
+RETURNED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=returned ms=" + MS)
+PATTERNS = (BEGIN, READ, READ, READ, CHOSEN, SELECTED, ACTION, DONE, RETURNED)
+SCAN = re.compile(
+    r"MKScan v=7 event=(?:observe|stop) i=[0-9]{1,3} from=[0-9]{1,7} to=[0-9]{1,7} "
+    r"reason=(?:baseline|inactive|alert|presenter|unavailable|noOwner|multipleOwner|foreignBar|"
+    r"noTarget|duplicate|conflict|noWitness|geometry|changed|unhittable|deadlineBefore|deadlineAfter|"
+    r"finalMismatch|first) bars=(?:-1|[012]) active=[01]\b")
+ENVELOPE = re.compile(r"MK7[AD]\[([^\[\]\r\n]{1,200})\]")
+
+
+def diagnostics(text):
+    scans = list(dict.fromkeys(SCAN.findall(text)))
+    for scan in dict.fromkeys(scans[:5] + scans[-5:]):
+        print(scan)
+    for marker in list(dict.fromkeys(ENVELOPE.findall(text)))[:12]:
+        if any(pattern.fullmatch(marker) for pattern in PATTERNS):
+            print(marker)
+
+
+def validate(markers, route):
+    require(route in ROLES and type(markers) is list and len(markers) == len(PATTERNS)
+            and all(type(m) is str and len(m) <= 200 for m in markers),
+            "incomplete semantic dismissal receipt")
+    parsed = [pattern.fullmatch(m) for pattern, m in zip(PATTERNS, markers)]
+    require(all(parsed), "unrecognized or reordered dismissal evidence")
+    begin, a, b, fresh, chosen, selected, act, done, returned = parsed
+    require([a[1], b[1], fresh[1]] == ["first", "second", "fresh"]
+            and int(a[2])+1 == int(b[2]) <= 360 and b[2] == fresh[2] == chosen[1],
+            "nonconsecutive or missing observations")
+    require(a.groups()[4:] == b.groups()[4:] == fresh.groups()[4:]
+            and fresh[6] == chosen[2] == selected[1] == returned[1] == route,
+            "inconsistent owner, route or document")
+    opened, start, end, second, finish, check, ready, touch, completed, back = (
+        int(v) for v in (begin[1], a[3], a[4], b[3], b[4], fresh[3], fresh[4], act[1], done[1], returned[2]))
+    require(opened + (int(a[2])-1)*250 <= start <= end and end+250 <= second <= finish
+            <= check <= ready <= touch <= completed <= back and touch-opened < 90000,
+            "stale, overlapping or late dismissal evidence")
+    return start, touch, back
+
+
+def identity(raw):
+    return raw.removesuffix("()").replace(".", "/") in (CANCEL, CANCEL.split("/", 1)[1])
+
+
+def activities(identifier, payload):
+    """Only ordered XCTest activity titles for the exact cancellation test can prove an action."""
+    require(identity(identifier), "wrong dismissal test")
+    result = []
+
+    def visit(node):
+        if type(node) is list:
+            for entry in node:
+                visit(entry)
+            return
+        require(type(node) is dict, "invalid XCTest activity")
+        if "testIdentifier" in node:
+            require(type(node["testIdentifier"]) is str and identity(node["testIdentifier"]),
+                    "mismatched XCTest activity identifier")
+        for key in ("title", "name"):
+            title = node.get(key)
+            if type(title) is str and "MK7A[" in title:
+                require(title.startswith("MK7A[") and ENVELOPE.fullmatch(title),
+                        "malformed activity envelope")
+                result.append(title[5:-1])
+        children = [node[k] for k in ("activities", "childActivities", "children") if node.get(k)]
+        require(len(children) <= 1 and all(type(c) is list for c in children),
+                "ambiguous activity ordering")
+        if children:
+            visit(children[0])
+
+    visit(payload)
+    require(json.dumps(payload).count("MK7A[") == len(result), "unattributed activity marker")
+    return result
+
+
+def extract(markers, log):
+    # No splicing, sorting by index, or deduplication. The console can only
+    # corroborate an ordered subsequence, never supply missing activities.
+    require(type(markers) is list and len(markers) == 9 and type(markers[4]) is str,
+            "incomplete method-bound activity stream")
+    choice = CHOSEN.fullmatch(markers[4])
+    require(choice, "selection evidence missing")
+    route = choice[2]
+    validate(markers, route)
+    remaining = iter(markers)
+    for line in log.splitlines():
+        if "MK7D[" in line:
+            require(line.count("MK7D[") == 1, "ambiguous console mirror")
+            mirror = ENVELOPE.fullmatch(line[line.index("MK7D["):].rstrip())
+            require(mirror and mirror[1] in remaining, "conflicting dismissal mirror")
+    return route
