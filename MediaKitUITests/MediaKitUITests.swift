@@ -31,12 +31,15 @@ private func recordAuditIssue(_ issue: XCUIAccessibilityAuditIssue, screen: Stri
 
 final class MediaKitUITests: XCTestCase {
   @MainActor
-  private func launch(_ image: String? = nil, flow: String? = nil) -> XCUIApplication {
+  private func launch(_ image: String? = nil, flow: String) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     if let image { app.launchEnvironment["MEDIAKIT_TEST_IMAGE"] = image }
-    if let flow { app.launchEnvironment["MEDIAKIT_UI_PROBE"] = flow }
+    app.launchEnvironment["MEDIAKIT_UI_PROBE"] = flow
+    traceUI("MKLaunch flow=\(flow) stage=requested")
     app.launch()
+    let foreground = app.state == .runningForeground
+    traceUI("MKLaunch flow=\(flow) stage=returned active=\(foreground ? 1 : 0)")
     return app
   }
 
@@ -90,7 +93,7 @@ final class MediaKitUITests: XCTestCase {
     transition(app, "import", "presenter")
     choose.tap()
     transition(app, "import", "tapped")
-    guard let dismiss = dismissal(in: app, flow: "import") else {
+    guard let dismiss = importerDismissal(in: app) else {
       XCTFail("Missing Files dismissal control")
       return
     }
@@ -107,7 +110,7 @@ final class MediaKitUITests: XCTestCase {
   @MainActor
   func testSupportedPlanIsClearlyLabeledAsPreview() throws {
     traceUI("MKBegin flow=preview")
-    let app = launch(SyntheticImage.heic)
+    let app = launch(SyntheticImage.heic, flow: "preview")
     let preview = app.descendants(matching: .any)["preview"]
     XCTAssertTrue(preview.waitForExistence(timeout: 10))
     XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "preview").count, 1)
@@ -127,7 +130,7 @@ final class MediaKitUITests: XCTestCase {
   @MainActor
   func testUnsupportedImageHasReadableReasonAndNoPlan() throws {
     traceUI("MKBegin flow=rejected")
-    let app = launch(SyntheticImage.png)
+    let app = launch(SyntheticImage.png, flow: "rejected")
     let rejected = app.descendants(matching: .any)["rejected"]
     XCTAssertTrue(rejected.waitForExistence(timeout: 10))
     XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "rejected").count, 1)
@@ -194,7 +197,11 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   private func saveButtons(_ app: XCUIApplication) -> XCUIElementQuery {
-    app.buttons.matching(NSPredicate(format: "label == %@ OR identifier == %@", "Save", "Save"))
+    app.buttons.matching(savePredicate)
+  }
+
+  private var savePredicate: NSPredicate {
+    NSPredicate(format: "label == %@ OR identifier == %@", "Save", "Save")
   }
 
   @MainActor
@@ -234,13 +241,12 @@ final class MediaKitUITests: XCTestCase {
   }
 
   @MainActor
-  private func dismissal(in app: XCUIApplication, flow: String) -> XCUIElement? {
+  private func importerDismissal(in app: XCUIApplication) -> XCUIElement? {
+    let flow = "import"
     // Re-evaluate all descendant buttons as Files moves between containers.
     // Keep the former 10s existence + 10s stability budget, without a
     // label-only gate that can never admit an identifier-only button.
-    let ready = stable(dismissButtons(app), timeout: 20) {
-      flow == "import" || self.saveButtons(app).count == 1
-    }
+    let ready = stable(dismissButtons(app), timeout: 20)
     guard let control = ready else {
       traceSheet(app, flow: flow)
       return nil
@@ -255,6 +261,160 @@ final class MediaKitUITests: XCTestCase {
     guard label || identifier else { return nil }
     traceUI("MKDismiss flow=\(flow) label=\(label ? 1 : 0) identifier=\(identifier ? 1 : 0)")
     return control
+  }
+
+  // A Files exporter can expose Cancel as an accessibility container. Classify
+  // one coherent tree at a time, without logging names, identifiers or frames.
+  private enum ExitRoute: String {
+    case button, child, wrapper, navigation, toolbar, sheet
+  }
+
+  private struct ExportTree: Equatable {
+    var saves: [CGRect] = []
+    var buttons: [CGRect] = []
+    var wrappers: [CGRect] = []
+    var children: [CGRect] = []
+    var navigation: [CGRect] = []
+    var toolbars: [CGRect] = []
+    var sheets: [CGRect] = []
+    var alerts = 0
+    var blocked = false
+
+    var ready: Bool {
+      !blocked && alerts == 0 && saves.count == 1 && !saves[0].isEmpty
+        && buttons.count + children.count <= 1 && wrappers.count <= 1
+        && !(buttons + children).contains { $0.intersects(saves[0]) }
+    }
+
+    // Geometry proves association with the document action. Never tap a point
+    // or swipe a window, a file row, the Save control or an unrelated bar.
+    func gesture(in frame: CGRect) -> (ExitRoute, CGRect)? {
+      guard ready, buttons.isEmpty, children.isEmpty else { return nil }
+      let save = saves[0]
+      let center = CGPoint(x: save.midX, y: save.midY)
+      guard frame.contains(center), center.y < frame.midY else { return nil }
+      if navigation.count + toolbars.count == 1 {
+        if let bar = navigation.first, bar.contains(center) { return (.navigation, bar) }
+        if let bar = toolbars.first, bar.contains(center) { return (.toolbar, bar) }
+      }
+      if sheets.count == 1 && sheets[0].contains(center) { return (.sheet, sheets[0]) }
+      return nil
+    }
+  }
+
+  private var exportNames: [String] { ["Cancel", "Close", "Dismiss"] }
+
+  @MainActor
+  private func exportTree(_ app: XCUIApplication) -> ExportTree? {
+    guard let root = try? app.snapshot() else { return nil }
+    var pending = root.children.map { ($0, false) }
+    var tree = ExportTree()
+    while let (node, inCancel) = pending.popLast() {
+      let named = exportNames.contains(node.label) || exportNames.contains(node.identifier)
+      let wrapper = node.elementType == .other && named
+      let frame = node.frame
+      switch node.elementType {
+      case .button:
+        let save = node.label == "Save" || node.identifier == "Save"
+        if save {
+          tree.saves.append(frame)
+          if !node.isEnabled || inCancel || named { tree.blocked = true }
+        } else if named {
+          tree.buttons.append(frame)
+          if !node.isEnabled { tree.blocked = true }
+        } else if inCancel {
+          tree.children.append(frame)
+          if !node.isEnabled || !node.label.isEmpty || !node.identifier.isEmpty {
+            tree.blocked = true
+          }
+        }
+      case .other where wrapper: tree.wrappers.append(frame)
+      case .navigationBar: tree.navigation.append(frame)
+      case .toolbar: tree.toolbars.append(frame)
+      case .sheet: tree.sheets.append(frame)
+      case .alert: tree.alerts += 1
+      default: break
+      }
+      pending.append(contentsOf: node.children.map { ($0, inCancel || wrapper) })
+    }
+    return tree
+  }
+
+  @MainActor
+  private func exportExit(in app: XCUIApplication) -> (ExitRoute, XCUIElement, XCUIElement)? {
+    let deadline = ProcessInfo.processInfo.systemUptime + 20
+    var prior: ExportTree?
+    var tree: ExportTree?
+    repeat {
+      let next = exportTree(app)
+      if let next, next.ready, next == prior {
+        tree = next
+        break
+      }
+      prior = next
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    if let sample = tree ?? prior {
+      let roles =
+        "button=\(sample.buttons.count) wrapper=\(sample.wrappers.count) child=\(sample.children.count)"
+      let bars =
+        "navigation=\(sample.navigation.count) toolbar=\(sample.toolbars.count) sheet=\(sample.sheets.count)"
+      traceUI(
+        "MKRoles \(roles) \(bars) save=\(sample.saves.count) blocked=\(sample.blocked ? 1 : 0)")
+    }
+    guard let tree, ProcessInfo.processInfo.systemUptime < deadline,
+      app.state == .runningForeground
+    else { return nil }
+    let names = exportNames as NSArray
+    let predicate = NSPredicate(format: "label IN %@ OR identifier IN %@", names, names)
+    let wrappers = app.otherElements.matching(predicate)
+    func live(_ query: XCUIElementQuery, _ expected: CGRect) -> XCUIElement? {
+      let element = query.element
+      guard let sample = try? element.snapshot(), sample.frame == expected, !expected.isEmpty,
+        sample.isEnabled, element.isHittable
+      else { return nil }
+      return element
+    }
+    guard let save = live(saveButtons(app), tree.saves[0]) else {
+      traceUI("MKExit unavailable=save")
+      return nil
+    }
+    if let frame = tree.buttons.first {
+      guard let button = live(app.buttons.matching(predicate), frame) else { return nil }
+      return (.button, button, save)
+    }
+    if let frame = tree.children.first {
+      guard let child = live(wrappers.buttons, frame) else { return nil }
+      return (.child, child, save)
+    }
+    if let frame = tree.wrappers.first {
+      let wrapper = wrappers.element
+      guard let sample = try? wrapper.snapshot(), sample.frame == frame else { return nil }
+      if sample.isEnabled && !frame.isEmpty && !frame.intersects(tree.saves[0])
+        && wrapper.isHittable
+      {
+        return (.wrapper, wrapper, save)
+      }
+      traceUI("MKExit unavailable=wrapper")
+    }
+    // Choose one interaction before performing it. Never follow a failed tap
+    // with a swipe. Pull-to-dismiss is conditional on the native presentation.
+    guard let (route, frame) = tree.gesture(in: app.frame) else {
+      traceUI("MKExit unavailable=geometry")
+      return nil
+    }
+    let query: XCUIElementQuery
+    switch route {
+    case .navigation: query = app.navigationBars
+    case .toolbar: query = app.toolbars
+    case .sheet: query = app.sheets
+    default: return nil
+    }
+    guard let anchor = live(query, frame), exportTree(app) == tree, save.isHittable else {
+      traceUI("MKExit unavailable=anchor")
+      return nil
+    }
+    return (route, anchor, save)
   }
 
   @MainActor
@@ -373,15 +533,26 @@ final class MediaKitUITests: XCTestCase {
       return
     }
     XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
+    XCTAssertEqual(saveButtons(app).count, 0)
     transition(app, "export", "presenter")
     launchSheet.tap()
     transition(app, "export", "tapped")
-    guard let dismiss = dismissal(in: app, flow: "export") else {
+    guard let (route, dismiss, systemSave) = exportExit(in: app), app.state == .runningForeground
+    else {
+      hierarchy(app, "export")
       XCTFail("The Files export sheet did not present a unique dismissal control")
       return
     }
-    dismiss.tap()
-    XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+    traceUI("MKExit route=\(route.rawValue) phase=selected")
+    switch route {
+    case .button, .child, .wrapper:
+      dismiss.tap()
+      XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+    case .navigation, .toolbar, .sheet:
+      dismiss.swipeDown(velocity: .fast)
+    }
+    XCTAssertTrue(systemSave.waitForNonExistence(timeout: 5))
+    XCTAssertEqual(saveButtons(app).count, 0)
     XCTAssertNotNil(stable(presenter, timeout: 5))
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     transition(app, "export", "returned")
@@ -398,6 +569,7 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertTrue(save.waitForNonExistence(timeout: 5))
     XCTAssertFalse(app.descendants(matching: .any)["ready"].exists)
     XCTAssertTrue(app.buttons["chooseImage"].isEnabled)
+    traceUI("MKExit route=\(route.rawValue) phase=returned")
   }
 }
 

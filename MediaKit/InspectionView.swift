@@ -114,6 +114,7 @@ struct InspectionView: View {
             fixture.utf8.count < 4096, let data = Data(base64Encoded: fixture)
           else { return }
           model.inspectFixture(data)
+          PickerObservation.record("inspected")
         }
       #endif
     }
@@ -177,7 +178,7 @@ struct InspectionView: View {
   enum PickerObservation {
     private static let file: URL? = {
       guard let flow = ProcessInfo.processInfo.environment["MEDIAKIT_UI_PROBE"],
-        ["import", "cancel", "save"].contains(flow)
+        ["import", "cancel", "save", "preview", "rejected"].contains(flow)
       else { return nil }
       return FileManager.default.temporaryDirectory.appendingPathComponent("MKProbe-\(flow)")
     }()
@@ -223,8 +224,12 @@ struct InspectionView: View {
       }
       let attached = controller?.viewIfLoaded?.window != nil
       let moving = controller?.isBeingPresented == true || controller?.isBeingDismissed == true
+      // These hints cannot establish that interactive dismissal is allowed.
+      let sheet = controller?.presentationController is UISheetPresentationController
+      let locked = controller?.isModalInPresentation == true
       let state =
         "active=\(active ? 1 : 0) controller=\(kind) attached=\(attached ? 1 : 0) moving=\(moving ? 1 : 0)"
+        + " sheet=\(sheet ? 1 : 0) locked=\(locked ? 1 : 0)"
       if event == "sample" && state == last { return }
       last = state
       let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
