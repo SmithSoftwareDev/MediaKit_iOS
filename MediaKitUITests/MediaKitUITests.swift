@@ -31,11 +31,14 @@ private func recordAuditIssue(_ issue: XCUIAccessibilityAuditIssue, screen: Stri
 
 final class MediaKitUITests: XCTestCase {
   @MainActor
-  private func launch(_ image: String? = nil, flow: String) -> XCUIApplication {
+  private func launch(_ image: String? = nil, flow: String, origin: TimeInterval? = nil)
+    -> XCUIApplication
+  {
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     if let image { app.launchEnvironment["MEDIAKIT_TEST_IMAGE"] = image }
     app.launchEnvironment["MEDIAKIT_UI_PROBE"] = flow
+    if let origin { app.launchEnvironment["MEDIAKIT_PROBE_ORIGIN"] = String(origin) }
     traceUI("MKLaunch flow=\(flow) stage=requested")
     app.launch()
     let foreground = app.state == .runningForeground
@@ -263,8 +266,8 @@ final class MediaKitUITests: XCTestCase {
     return control
   }
 
-  // A Files exporter can expose Cancel as an accessibility container. Classify
-  // one coherent tree at a time, without logging names, identifiers or frames.
+  // Compare two distinct observations of the same presentation. Never emit
+  // the hierarchy, labels, values, identifiers, frames or errors.
   private enum ExitRoute: String {
     case button, child, wrapper, navigation, toolbar, sheet
   }
@@ -279,25 +282,95 @@ final class MediaKitUITests: XCTestCase {
     var sheets: [CGRect] = []
     var alerts = 0
     var blocked = false
+    var label = false
+    var identifier = false
 
-    var ready: Bool {
-      !blocked && alerts == 0 && saves.count == 1 && !saves[0].isEmpty
-        && buttons.count + children.count <= 1 && wrappers.count <= 1
-        && !(buttons + children).contains { $0.intersects(saves[0]) }
+    var consistent: Bool {
+      !blocked && alerts == 0 && saves.count <= 1 && wrappers.count <= 1
+        && buttons.count + children.count <= 1
     }
 
-    // Geometry proves association with the document action. Never tap a point
-    // or swipe a window, a file row, the Save control or an unrelated bar.
-    func gesture(in frame: CGRect) -> (ExitRoute, CGRect)? {
-      guard ready, buttons.isEmpty, children.isEmpty else { return nil }
-      let save = saves[0]
-      let center = CGPoint(x: save.midX, y: save.midY)
-      guard frame.contains(center), center.y < frame.midY else { return nil }
-      if navigation.count + toolbars.count == 1 {
-        if let bar = navigation.first, bar.contains(center) { return (.navigation, bar) }
-        if let bar = toolbars.first, bar.contains(center) { return (.toolbar, bar) }
+    // A missing recursive node is not a negative live query. Positive
+    // observations of the same role must agree before an action is allowed.
+    func agrees(with direct: ExportTree) -> Bool {
+      guard consistent, direct.consistent else { return false }
+      return [
+        (saves, direct.saves), (buttons, direct.buttons), (wrappers, direct.wrappers),
+        (children, direct.children), (navigation, direct.navigation),
+        (toolbars, direct.toolbars), (sheets, direct.sheets),
+      ]
+      .allSatisfy { root, live in root.isEmpty || root == live }
+    }
+
+    var counts: String {
+      let roles = "b=\(buttons.count) w=\(wrappers.count) c=\(children.count)"
+      let containers = "n=\(navigation.count) t=\(toolbars.count) s=\(sheets.count)"
+      let flags = "label=\(label ? 1 : 0) id=\(identifier ? 1 : 0)"
+      return
+        "\(roles) \(containers) save=\(saves.count) alerts=\(alerts) \(flags) blocked=\(blocked ? 1 : 0)"
+    }
+  }
+
+  private struct DirectState: Equatable {
+    var tree = ExportTree()
+    var field: CGRect?
+    var usable: Set<ExitRoute> = []
+    var saveHittable = false
+
+    func frame(_ role: ExitRoute) -> CGRect? {
+      switch role {
+      case .button: return tree.buttons.first
+      case .child: return tree.children.first
+      case .wrapper: return tree.wrappers.first
+      case .navigation: return tree.navigation.first
+      case .toolbar: return tree.toolbars.first
+      case .sheet: return tree.sheets.first
       }
-      if sheets.count == 1 && sheets[0].contains(center) { return (.sheet, sheets[0]) }
+    }
+
+    var hitMask: String {
+      let roles: [ExitRoute] = [.button, .wrapper, .child, .navigation, .toolbar, .sheet]
+      return roles.map { usable.contains($0) ? "1" : "0" }.joined() + (saveHittable ? "1" : "0")
+    }
+
+    // Require an actual system document action or a synthetic document field.
+    // Either is a positive witness that must disappear after dismissal.
+    func route(in screen: CGRect) -> ExitRoute? {
+      guard tree.consistent, tree.saves.isEmpty || saveHittable,
+        let witness = tree.saves.first ?? field,
+        !witness.isEmpty, screen.contains(witness)
+      else { return nil }
+      let center = CGPoint(x: witness.midX, y: witness.midY)
+      func safe(_ frame: CGRect) -> Bool {
+        !frame.isEmpty && screen.contains(frame) && !frame.intersects(witness)
+      }
+      if let button = tree.buttons.first {
+        if let wrapper = tree.wrappers.first, !wrapper.contains(button) { return nil }
+        return safe(button) && usable.contains(.button) ? .button : nil
+      }
+      if let child = tree.children.first {
+        guard let parent = tree.wrappers.first, parent.contains(child) else { return nil }
+        return safe(child) && usable.contains(.child) ? .child : nil
+      }
+      if let wrapper = tree.wrappers.first, usable.contains(.wrapper) {
+        return safe(wrapper) ? .wrapper : nil
+      }
+      // A pull is permitted only on a unique live native container.
+      // Never drag the Save action, a filename field, a wrapper or a window.
+      guard center.y < screen.midY else { return nil }
+      func anchor(_ frame: CGRect) -> Bool {
+        frame.contains(center) && frame.width >= screen.width * 0.6
+          && !witness.contains(CGPoint(x: frame.midX, y: frame.midY))
+      }
+      if tree.navigation.count + tree.toolbars.count == 1 {
+        if let bar = tree.navigation.first, usable.contains(.navigation), anchor(bar) {
+          return .navigation
+        }
+        if let bar = tree.toolbars.first, usable.contains(.toolbar), anchor(bar) {
+          return .toolbar
+        }
+      }
+      if tree.sheets.count == 1, usable.contains(.sheet), anchor(tree.sheets[0]) { return .sheet }
       return nil
     }
   }
@@ -312,6 +385,10 @@ final class MediaKitUITests: XCTestCase {
     while let (node, inCancel) = pending.popLast() {
       let named = exportNames.contains(node.label) || exportNames.contains(node.identifier)
       let wrapper = node.elementType == .other && named
+      if wrapper || node.elementType == .button {
+        tree.label = tree.label || exportNames.contains(node.label)
+        tree.identifier = tree.identifier || exportNames.contains(node.identifier)
+      }
       let frame = node.frame
       switch node.elementType {
       case .button:
@@ -341,80 +418,151 @@ final class MediaKitUITests: XCTestCase {
   }
 
   @MainActor
-  private func exportExit(in app: XCUIApplication) -> (ExitRoute, XCUIElement, XCUIElement)? {
-    let deadline = ProcessInfo.processInfo.systemUptime + 20
-    var prior: ExportTree?
-    var tree: ExportTree?
-    repeat {
-      let next = exportTree(app)
-      if let next, next.ready, next == prior {
-        tree = next
-        break
-      }
-      prior = next
-      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
-    } while ProcessInfo.processInfo.systemUptime < deadline
-    if let sample = tree ?? prior {
-      let roles =
-        "button=\(sample.buttons.count) wrapper=\(sample.wrappers.count) child=\(sample.children.count)"
-      let bars =
-        "navigation=\(sample.navigation.count) toolbar=\(sample.toolbars.count) sheet=\(sample.sheets.count)"
-      traceUI(
-        "MKRoles \(roles) \(bars) save=\(sample.saves.count) blocked=\(sample.blocked ? 1 : 0)")
-    }
-    guard let tree, ProcessInfo.processInfo.systemUptime < deadline,
-      app.state == .runningForeground
-    else { return nil }
+  private func directExport(_ app: XCUIApplication, deadline: TimeInterval)
+    -> (DirectState, [ExitRoute: XCUIElement], XCUIElement?)
+  {
+    var state = DirectState()
+    var targets: [ExitRoute: XCUIElement] = [:]
     let names = exportNames as NSArray
     let predicate = NSPredicate(format: "label IN %@ OR identifier IN %@", names, names)
     let wrappers = app.otherElements.matching(predicate)
-    func live(_ query: XCUIElementQuery, _ expected: CGRect) -> XCUIElement? {
-      let element = query.element
-      guard let sample = try? element.snapshot(), sample.frame == expected, !expected.isEmpty,
-        sample.isEnabled, element.isHittable
-      else { return nil }
-      return element
-    }
-    guard let save = live(saveButtons(app), tree.saves[0]) else {
-      traceUI("MKExit unavailable=save")
-      return nil
-    }
-    if let frame = tree.buttons.first {
-      guard let button = live(app.buttons.matching(predicate), frame) else { return nil }
-      return (.button, button, save)
-    }
-    if let frame = tree.children.first {
-      guard let child = live(wrappers.buttons, frame) else { return nil }
-      return (.child, child, save)
-    }
-    if let frame = tree.wrappers.first {
-      let wrapper = wrappers.element
-      guard let sample = try? wrapper.snapshot(), sample.frame == frame else { return nil }
-      if sample.isEnabled && !frame.isEmpty && !frame.intersects(tree.saves[0])
-        && wrapper.isHittable
-      {
-        return (.wrapper, wrapper, save)
+    func single(_ query: XCUIElementQuery, _ role: String) -> XCUIElement? {
+      guard ProcessInfo.processInfo.systemUptime < deadline else {
+        state.tree.blocked = true
+        return nil
       }
-      traceUI("MKExit unavailable=wrapper")
+      let matches = query.allElementsBoundByIndex
+      if matches.count > 1 {
+        state.tree.blocked = true
+        traceUI("MKMultiple role=\(role)")
+      }
+      return matches.count == 1 ? matches.first : nil
     }
-    // Choose one interaction before performing it. Never follow a failed tap
-    // with a swipe. Pull-to-dismiss is conditional on the native presentation.
-    guard let (route, frame) = tree.gesture(in: app.frame) else {
-      traceUI("MKExit unavailable=geometry")
-      return nil
+
+    // Same selector as the genuine local export method, independent of the
+    // recursive tree. Never interact with the document witness.
+    var witness = single(saveButtons(app), "save")
+    if let save = witness {
+      if let node = try? save.snapshot(), node.label == "Save" || node.identifier == "Save",
+        !exportNames.contains(node.label), !exportNames.contains(node.identifier)
+      {
+        state.tree.saves = [node.frame]
+        state.saveHittable = node.isEnabled && save.isHittable
+      } else {
+        state.tree.blocked = true
+      }
+    } else if !state.tree.blocked {
+      let fields = app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", "MediaKit-"))
+      if let field = single(fields, "field"), let node = try? field.snapshot(), node.isEnabled,
+        let value = node.value as? String,
+        value.range(
+          of: #"^MediaKit-[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}(\.jpg)?$"#,
+          options: .regularExpression) != nil, field.isHittable
+      {
+        state.field = node.frame
+        witness = field
+      }
     }
-    let query: XCUIElementQuery
-    switch route {
-    case .navigation: query = app.navigationBars
-    case .toolbar: query = app.toolbars
-    case .sheet: query = app.sheets
-    default: return nil
+
+    func read(_ query: XCUIElementQuery, _ role: ExitRoute) -> [CGRect] {
+      guard let element = single(query, role.rawValue) else { return [] }
+      guard let node = try? element.snapshot() else {
+        state.tree.blocked = true
+        return []
+      }
+      if role == .button || role == .wrapper {
+        let label = exportNames.contains(node.label)
+        let identifier = exportNames.contains(node.identifier)
+        state.tree.label = state.tree.label || label
+        state.tree.identifier = state.tree.identifier || identifier
+        if !(label || identifier) || node.label == "Save" || node.identifier == "Save" {
+          state.tree.blocked = true
+        }
+      }
+      if role == .child {
+        if exportNames.contains(node.label) || exportNames.contains(node.identifier) {
+          // A named descendant is already counted by the global button query.
+          if state.tree.buttons != [node.frame] { state.tree.blocked = true }
+          return []
+        }
+        if !node.label.isEmpty || !node.identifier.isEmpty { state.tree.blocked = true }
+      }
+      if node.isEnabled && !node.frame.isEmpty && element.isHittable {
+        targets[role] = element
+        state.usable.insert(role)
+      }
+      return [node.frame]
     }
-    guard let anchor = live(query, frame), exportTree(app) == tree, save.isHittable else {
-      traceUI("MKExit unavailable=anchor")
-      return nil
+    // Store observations after each query to avoid overlapping mutation of
+    // the state being assembled by the nested helpers.
+    let buttons = read(app.buttons.matching(predicate), .button)
+    state.tree.buttons = buttons
+    let parents = read(wrappers, .wrapper)
+    state.tree.wrappers = parents
+    if parents.count == 1 {
+      let children = read(wrappers.buttons, .child)
+      state.tree.children = children
     }
-    return (route, anchor, save)
+    let nav = read(app.navigationBars, .navigation)
+    state.tree.navigation = nav
+    let tools = read(app.toolbars, .toolbar)
+    state.tree.toolbars = tools
+    let sheets = read(app.sheets, .sheet)
+    state.tree.sheets = sheets
+    state.tree.alerts = app.alerts.count
+    return (state, targets, witness)
+  }
+
+  @MainActor
+  private func exportExit(in app: XCUIApplication, origin: TimeInterval)
+    -> (ExitRoute, XCUIElement, XCUIElement)?
+  {
+    // Live reads are serial, not atomic. Bound the number of pairs as well as
+    // their wall time. Reject late queries even if their values look correct.
+    let deadline = ProcessInfo.processInfo.systemUptime + 90
+    var prior: DirectState?
+    var priorRoute: ExitRoute?
+    func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - origin) * 1000) }
+    for index in 1...3 {
+      guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+      let root = exportTree(app)
+      let before = elapsed()
+      let active = app.state == .runningForeground
+      if let root {
+        traceUI("MKPair i=\(index) mode=root ms=\(before) active=\(active ? 1 : 0) \(root.counts)")
+      } else {
+        traceUI("MKPair unavailable=root")
+      }
+      let (live, targets, witness) = directExport(app, deadline: deadline)
+      let front = app.state == .runningForeground
+      let flags = "hit=\(live.hitMask) field=\(live.field == nil ? 0 : 1)"
+      traceUI(
+        "MKPair i=\(index) mode=live ms=\(elapsed()) active=\(front ? 1 : 0) \(live.tree.counts) \(flags)"
+      )
+      guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+      guard active, front, let root, root.agrees(with: live.tree),
+        let route = live.route(in: app.frame), let target = targets[route], let witness
+      else {
+        prior = nil
+        priorRoute = nil
+        continue
+      }
+      if prior == live, priorRoute == route {
+        let presenter = app.buttons["saveJPEG"]
+        guard !(presenter.exists && presenter.isEnabled && presenter.isHittable),
+          let document = try? witness.snapshot(), document.isEnabled, witness.isHittable,
+          document.frame == (live.tree.saves.first ?? live.field),
+          let action = try? target.snapshot(), action.isEnabled, target.isHittable,
+          action.frame == live.frame(route), action.label != "Save", action.identifier != "Save",
+          app.state == .runningForeground, ProcessInfo.processInfo.systemUptime < deadline
+        else { return nil }
+        traceUI("MKChosen i=\(index) route=\(route.rawValue)")
+        return (route, target, witness)
+      }
+      prior = live
+      priorRoute = route
+    }
+    return nil
   }
 
   @MainActor
@@ -510,7 +658,8 @@ final class MediaKitUITests: XCTestCase {
   @MainActor
   func testConvertVerifyOpenExporterCancelAndDiscard() throws {
     traceUI("MKBegin flow=cancel")
-    let app = launch(SyntheticImage.heic, flow: "cancel")
+    let origin = ProcessInfo.processInfo.systemUptime
+    let app = launch(SyntheticImage.heic, flow: "cancel", origin: origin)
     let convert = app.buttons["convertJPEG"]
     XCTAssertTrue(convert.waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["saveJPEG"].exists)
@@ -523,6 +672,7 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertFalse(app.staticTexts["jpegSize"].label.isEmpty)
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertFalse(convert.exists)
+    let unsavedSize = app.staticTexts["jpegSize"].label
     try app.performAccessibilityAudit(for: [.elementDetection, .sufficientElementDescription]) {
       recordAuditIssue($0, screen: "ready")
       return false
@@ -537,26 +687,34 @@ final class MediaKitUITests: XCTestCase {
     transition(app, "export", "presenter")
     launchSheet.tap()
     transition(app, "export", "tapped")
-    guard let (route, dismiss, systemSave) = exportExit(in: app), app.state == .runningForeground
+    guard let (route, dismiss, documentWitness) = exportExit(in: app, origin: origin),
+      app.state == .runningForeground
     else {
       hierarchy(app, "export")
       XCTFail("The Files export sheet did not present a unique dismissal control")
       return
     }
     traceUI("MKExit route=\(route.rawValue) phase=selected")
+    traceUI("MKAct ms=\(Int((ProcessInfo.processInfo.systemUptime - origin) * 1000))")
     switch route {
     case .button, .child, .wrapper:
       dismiss.tap()
-      XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
     case .navigation, .toolbar, .sheet:
       dismiss.swipeDown(velocity: .fast)
     }
-    XCTAssertTrue(systemSave.waitForNonExistence(timeout: 5))
+    traceUI("MKDone ms=\(Int((ProcessInfo.processInfo.systemUptime - origin) * 1000))")
+    if route == .button || route == .child || route == .wrapper {
+      XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+    }
+    XCTAssertTrue(documentWitness.waitForNonExistence(timeout: 5))
     XCTAssertEqual(saveButtons(app).count, 0)
     XCTAssertNotNil(stable(presenter, timeout: 5))
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     transition(app, "export", "returned")
     XCTAssertTrue(save.isEnabled)
+    XCTAssertTrue(app.descendants(matching: .any)["ready"].exists)
+    XCTAssertEqual(app.staticTexts["jpegDimensions"].label, "32 × 64 pixels")
+    XCTAssertEqual(app.staticTexts["jpegSize"].label, unsavedSize)
     XCTAssertTrue(app.staticTexts["saveStatus"].exists)
     XCTAssertFalse(app.staticTexts["saveStatus"].label.contains("confirmed"))
     XCTAssertTrue(

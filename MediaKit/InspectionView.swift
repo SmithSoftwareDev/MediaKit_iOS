@@ -172,7 +172,7 @@ struct InspectionView: View {
 }
 
 #if DEBUG && targetEnvironment(simulator)
-  // Opt-in, disposable simulator probes. Never inspect document names, URLs,
+  // Opt-in, disposable simulator probes. No source URLs, destination paths,
   // controller descriptions, errors or accessibility text. No view mutations.
   @MainActor
   enum PickerObservation {
@@ -180,12 +180,38 @@ struct InspectionView: View {
       guard let flow = ProcessInfo.processInfo.environment["MEDIAKIT_UI_PROBE"],
         ["import", "cancel", "save", "preview", "rejected"].contains(flow)
       else { return nil }
+      if flow == "cancel" && sharedOrigin == nil { return nil }
       return FileManager.default.temporaryDirectory.appendingPathComponent("MKProbe-\(flow)")
     }()
-    private static let start = ProcessInfo.processInfo.systemUptime
+    // Use the same simulator uptime origin as the UI test for cancellation.
+    // Report only elapsed intervals, never system uptime.
+    private static let sharedOrigin: TimeInterval? = {
+      let now = ProcessInfo.processInfo.systemUptime
+      if let raw = ProcessInfo.processInfo.environment["MEDIAKIT_PROBE_ORIGIN"],
+        let origin = TimeInterval(raw), origin > 0, origin <= now, now - origin < 300
+      {
+        return origin
+      }
+      return nil
+    }()
+    private static let start = sharedOrigin ?? ProcessInfo.processInfo.systemUptime
     private static var rows = [String]()
     private static var last = ""
     private static var generation = 0
+    private static var tokens = [String]()
+
+    // Bind only synthetic, app-generated UUIDs to their requests on this
+    // disposable simulator. The host compares them privately and emits counts.
+    static func exportToken(_ suggestion: String?) {
+      guard let file, tokens.count < 2,
+        ProcessInfo.processInfo.environment["MEDIAKIT_TEST_IMAGE"] != nil,
+        let suggestion, suggestion.hasPrefix("MediaKit-"),
+        let id = UUID(uuidString: String(suggestion.dropFirst("MediaKit-".count)))
+      else { return }
+      tokens.append(id.uuidString)
+      try? Data(tokens.joined(separator: "\n").utf8).write(
+        to: file.appendingPathExtension("tokens"), options: .atomic)
+    }
 
     static func binding(_ value: Bool) {
       guard file != nil else { return }
@@ -194,7 +220,9 @@ struct InspectionView: View {
       record(value ? "bound" : "cleared")
       // Observe transitions without delaying a tap or driving the picker.
       Task { @MainActor in
-        for index in 0..<(value ? 56 : 8) {
+        let comparing = ProcessInfo.processInfo.environment["MEDIAKIT_UI_PROBE"] == "cancel"
+        let samples = comparing ? (value ? 252 : 24) : (value ? 56 : 8)
+        for index in 0..<samples {
           try? await Task.sleep(for: .milliseconds(index < 8 ? 125 : 500))
           guard generation == id, !Task.isCancelled else { return }
           record("sample")

@@ -53,6 +53,7 @@ struct JPEGExportView: View {
         message = "Choose a new location in Files to keep this JPEG."
         exporting = true
         #if DEBUG && targetEnvironment(simulator)
+          PickerObservation.exportToken(suggestedName)
           PickerObservation.record("request")
         #endif
       }
