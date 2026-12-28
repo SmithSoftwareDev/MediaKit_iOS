@@ -106,6 +106,7 @@ final class MediaKitUITests: XCTestCase {
     XCTAssertNotNil(stable(presenter, timeout: 5))
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     transition(app, "import", "returned")
+    journal("import returned \(Int((uptime() - origin) * 1000))")
     XCTAssertTrue(choose.isHittable)
     XCTAssertFalse(app.descendants(matching: .any)["preview"].exists)
     XCTAssertFalse(app.descendants(matching: .any)["rejected"].exists)
@@ -255,7 +256,7 @@ final class MediaKitUITests: XCTestCase {
       traceSheet(app, flow: flow)
       return nil
     }
-    survey(app, flow: "import", origin: origin)
+    inspectBoundary(app, flow: "import", origin: origin)
     transition(app, flow, "dismissible")
     hierarchy(app, flow)
     guard let snapshot = try? control.snapshot(), snapshot.isEnabled, !snapshot.frame.isEmpty,
@@ -269,247 +270,6 @@ final class MediaKitUITests: XCTestCase {
   }
 
   // Test-only document picker observations. Text, geometry and field values stay in memory.
-  // CI8 diagnostics are observational. No element or decision travels from
-  // these probes to the interaction path. Only finite categories leave memory.
-  private struct Journal {
-    let flow: String
-    var count = 0
-
-    mutating func emit(_ fields: String) {
-      count += 1
-      let body = "\(flow) \(count) \(fields)"
-      print("MK8D[\(body)]")
-      XCTContext.runActivity(named: "MK8A[\(body)]") { _ in }
-    }
-  }
-
-  private final class ScanNote {
-    var phase = "find"
-    var counts = Array(repeating: "-", count: 5)
-    var trees = [[Node]]()
-    var outer = "-"
-    var change = "-"
-  }
-
-  private func digit(_ n: Int) -> String { String(min(9, n)) }
-
-  private func role(_ part: Part) -> String {
-    switch part.type {
-    case .navigationBar: return "N"
-    case .toolbar: return "T"
-    case .sheet: return "S"
-    case .window: return "W"
-    case .application: return "A"
-    case .other: return "O"
-    case .button: return "B"
-    case .textField: return "F"
-    case .staticText: return "L"
-    case .alert: return "X"
-    default: return "U"
-    }
-  }
-
-  private func family(_ part: Part) -> String {
-    let target = named(part, exitNames)
-    let save = named(part, ["Save"])
-    if target && save { return "X" }
-    if target { return "D" }
-    if save { return "S" }
-    if part.type == .textField && relevant(part) { return "F" }
-    return "U"
-  }
-
-  // Independent flags for changes in paths/roles, semantics, geometry,
-  // enabled state and remaining attributes. No hashes of arbitrary text.
-  private func delta(_ old: [Node], _ new: [Node]) -> String {
-    if old == new { return "00000" }
-    var flags = [old.count != new.count, false, false, false, false]
-    for (a, b) in zip(old, new) where a != b {
-      let x = a.part
-      let y = b.part
-      if a.path != b.path || x.type != y.type { flags[0] = true }
-      if family(x) != family(y) { flags[1] = true }
-      if x.frame != y.frame { flags[2] = true }
-      if x.enabled != y.enabled { flags[3] = true }
-      if x.label != y.label || x.identifier != y.identifier || x.field != y.field {
-        flags[4] = true
-      }
-    }
-    return flags.map { $0 ? "1" : "0" }.joined()
-  }
-
-  // All ancestry is computed within a single projection. A common window
-  // or generic ancestor does not establish ownership.
-  private func shape(_ nodes: [Node], _ background: [Node]) -> String {
-    guard let root = nodes.first else { return "-" }
-    let classification =
-      nodes == background ? "B" : (nodes.contains { named($0.part, ["MediaKit"]) } ? "M" : "U")
-    let controls = nodes.filter { relevant($0.part) }
-    let targets = controls.filter { named($0.part, exitNames) }
-    let documents = controls.filter { $0.part.type == .textField || named($0.part, ["Save"]) }
-    func number(_ rows: [Node], _ type: XCUIElement.ElementType) -> Int {
-      rows.filter { $0.part.type == type }.count
-    }
-    let counts: [Int] = [
-      number(targets, .button), number(targets, .other), number(documents, .button),
-      number(documents, .textField), number(documents, .other), number(nodes, .alert),
-    ]
-    var relation = "-"
-    var overlap = "-"
-    if let a = targets.first, let b = documents.first {
-      let ancestor = nodes.last { a.path.starts(with: $0.path) && b.path.starts(with: $0.path) }
-      relation = ancestor.map { role($0.part) } ?? "-"
-      overlap = a.part.frame.intersects(b.part.frame) ? "1" : "0"
-    }
-    let shared = nodes.contains { parent in
-      containerType(parent.part) != nil && !targets.isEmpty && !documents.isEmpty
-        && controls.allSatisfy { $0.path.starts(with: parent.path) }
-    }
-    let contained = controls.allSatisfy {
-      !$0.part.frame.isEmpty && root.part.frame.contains($0.part.frame)
-    }
-    let enabled = controls.allSatisfy { $0.part.enabled }
-    let geometry = controls.isEmpty ? "--" : (contained ? "1" : "0") + (enabled ? "1" : "0")
-    let tally = counts.map { digit($0) }.joined()
-    let joint = shared ? "1" : "0"
-    return "\(role(root.part))\(classification)\(tally)\(relation)\(overlap)\(joint)\(geometry)"
-  }
-
-  private func scanShape(_ note: ScanNote, _ background: [Node], _ previous: [[Node]]?) -> String {
-    let trees = note.trees
-    let structures = trees.map { shape($0, background) }.joined(separator: ".")
-    var change = "-"
-    if !trees.isEmpty, let previous, !previous.isEmpty {
-      change =
-        previous.count == trees.count
-        ? zip(previous, trees).map { delta($0, $1) }.joined(separator: ".") : "count"
-    }
-    return
-      "\(note.phase) \(note.counts.joined()) \(note.outer) \(structures.isEmpty ? "-" : structures) \(change) \(note.change)"
-  }
-
-  private func ancestry(_ part: Part, _ root: [Node]?) -> String {
-    guard let root else { return "-" }
-    let matches = root.filter { $0.part == part }
-    guard matches.count == 1, let single = matches.first else {
-      return matches.isEmpty ? "absent" : "many"
-    }
-    let parents = root.filter { single.path.starts(with: $0.path) && $0.path != single.path }
-    guard !parents.isEmpty else { return "root" }
-    let kinds = parents.map { role($0.part) }.suffix(8).joined()
-    let scope = parents.last { containerType($0.part) != nil }
-    let owner = scope.map { role($0.part) } ?? "-"
-    let inside = scope.map { $0.part.frame.contains(part.frame) ? "1" : "0" } ?? "-"
-    return "\(parents.count > 8 ? "+" : "")\(kinds).\(owner)\(inside)"
-  }
-
-  // The recursive app tree, semantic live query, window and individual
-  // container subtrees are separate readings, never an atomic merged tree.
-  @MainActor
-  private func survey(
-    _ app: XCUIApplication, flow: String, origin: TimeInterval, background: [Node] = [],
-    reverse: Bool = false
-  ) {
-    func ms() -> Int { Int((uptime() - origin) * 1000) }
-    var journal = Journal(flow: flow)
-    let start = ms()
-    let deadline = uptime() + (flow.hasPrefix("late") ? 20 : 12)
-    journal.emit("open \(start)")
-    var result = "ok"
-    defer { journal.emit("end \(ms()) \(result)") }
-
-    var root: [Node]?
-    var last: [String: [Node]] = [:]
-    let dismiss = predicate(exitNames)
-    let field = NSPredicate(format: "value BEGINSWITH %@", "MediaKit-")
-    func snapshot(_ element: XCUIElement, key: String) throws {
-      let begin = ms()
-      var tree = [Node]()
-      do {
-        tree = try projection(element, deadline)
-      } catch {
-        journal.emit("tree \(begin) \(ms()) \(key) - -")
-        throw error
-      }
-      let prior = last[key].map { delta($0, tree) } ?? "-"
-      last[key] = tree
-      if key == "R" { root = tree }
-      journal.emit("tree \(begin) \(ms()) \(key) \(shape(tree, background)) \(prior)")
-    }
-
-    func live() throws {
-      let all = app.descendants(matching: .any)
-      let queries = [
-        ("any", all.matching(predicate(exitNames + ["Save"]))),
-        ("field", app.textFields.matching(field)),
-      ]
-      for (kind, query) in queries {
-        let begin = ms()
-        let matches = try elements(query, deadline)
-        journal.emit("live \(begin) \(ms()) \(kind) \(digit(matches.count))")
-        for (index, control) in matches.prefix(6).enumerated() {
-          let tick = ms()
-          let before = try projection(control, deadline)
-          guard let part = before.first?.part else { throw ExitIssue.unavailable }
-          let hit = try checked(deadline) { control.isHittable }
-          let after = try projection(control, deadline)
-          let bits = [part.enabled, !part.frame.isEmpty, hit].map { $0 ? "1" : "0" }.joined()
-          let children = before.dropFirst().filter { $0.part.type == .button }
-          let category = role(part) + family(part) + bits + digit(children.count)
-          journal.emit(
-            "node \(tick) \(ms()) \(kind) \(index) \(category) \(ancestry(part, root)) \(delta(before, after))"
-          )
-        }
-      }
-    }
-
-    func branches() throws {
-      let scopes = [
-        ("N", app.navigationBars), ("T", app.toolbars), ("S", app.sheets), ("W", app.windows),
-      ]
-      for (role, query) in scopes {
-        let begin = ms()
-        let matches = try elements(query, deadline)
-        journal.emit("list \(begin) \(ms()) \(role) \(digit(matches.count))")
-        for (index, control) in matches.prefix(4).enumerated() {
-          let key = "\(role)\(index)"
-          try snapshot(control, key: key)
-          let tick = ms()
-          let all = control.descendants(matching: .any)
-          let targets = try checked(deadline) { all.matching(dismiss).count }
-          let saves = try checked(deadline) { all.matching(savePredicate).count }
-          let fields = try checked(deadline) { control.textFields.matching(field).count }
-          let counts = [targets, saves, fields].map(digit).joined()
-          journal.emit("scope \(tick) \(ms()) \(key) \(counts)")
-        }
-      }
-    }
-
-    // Preserve completed subreads on an unavailable AX element. Reverse the
-    // expensive query order on the second read to expose order effects.
-    let operations: [() throws -> Void] = [
-      { try snapshot(app, key: "R") }, reverse ? branches : live,
-      reverse ? live : branches, { try snapshot(app, key: "R") },
-    ]
-    for (index, operation) in operations.enumerated() {
-      do {
-        try operation()
-      } catch {
-        let expired = uptime() >= deadline
-        let reason = expired ? "limit" : "unavailable"
-        journal.emit("fault \(ms()) \(index) \(reason)")
-        result = "partial"
-        if expired { break }
-      }
-    }
-  }
-
-  private enum ExitIssue: String, Error {
-    case baseline, inactive, alert, presenter, unavailable, noOwner, multipleOwner, foreignBar
-    case noTarget, duplicate, conflict, noWitness, geometry, changed, unhittable
-    case deadlineBefore, deadlineAfter, finalMismatch
-  }
-
   private struct Part: Equatable {
     let type: XCUIElement.ElementType
     let label: String
@@ -524,29 +284,34 @@ final class MediaKitUITests: XCTestCase {
     let part: Part
   }
 
+  // CI9 uses the app-wide query only for discovery and contradictions. A
+  // window, a generic ancestor and an unattached wrapper cannot authorize a tap.
+  private enum ExitIssue: String, Error {
+    case baseline, inactive, alert, presenter, unavailable, noTarget, duplicate, conflict
+    case noDocument, badField, nonButton, blockedWrapper, blockedButton, blockedDocument
+    case noOwner, competing, background, geometry, changed, deadlineBefore, deadlineAfter,
+      finalMismatch
+  }
+
   private struct Selection: Equatable {
     let screen: CGRect
-    let chain: [Node]
-    let titles: [Node]
     let owner: String
-    let route: String
+    let ownerID: String
+    let frame: CGRect
     let semantic: String
-    let target: Node
-    let wrapper: Node?
-    let documents: [Node]
-
-    var witness: String { documents[0].part.type == .button ? "save" : "field" }
+    let target: Part
+    let save: Part
+    let field: Part
+    let route = "button"
+    let witness = "save"
   }
 
   private struct Control {
     let selection: Selection
     let container: XCUIElement
-    let outer: XCUIElement
-    let before: [Node]
-    let context: [Node]
-    let scopeCounts: [Int]
     let target: XCUIElement
     let witness: XCUIElement
+    let field: XCUIElement
   }
 
   private struct Observation {
@@ -642,100 +407,6 @@ final class MediaKitUITests: XCTestCase {
     return bar
   }
 
-  // All path comparisons are inside one snapshot. A generic window is never a picker.
-  private func select(_ tree: [Node], on screen: CGRect) throws -> Selection {
-    guard let root = tree.first, containerType(root.part) != nil else { throw ExitIssue.noOwner }
-    guard !tree.contains(where: { $0.part.type == .alert }) else { throw ExitIssue.alert }
-    guard
-      !tree.contains(where: {
-        named($0.part, ["MediaKit"])
-          || $0.part.identifier == "saveJPEG"
-          || named($0.part, ["iCloud Drive"])
-            && ($0.part.type == .navigationBar || $0.part.type == .staticText)
-      })
-    else { throw ExitIssue.conflict }
-    let controls = tree.filter { relevant($0.part) }
-    let buttons = controls.filter { $0.part.type == .button && named($0.part, exitNames) }
-    let wrappers = controls.filter { $0.part.type == .other }
-    guard buttons.count <= 1, wrappers.count <= 1 else { throw ExitIssue.duplicate }
-    guard let semantic = buttons.first ?? wrappers.first else { throw ExitIssue.noTarget }
-    let names = exitNames.filter { named(semantic.part, [$0]) }
-    guard names.count == 1, let name = names.first,
-      semantic.part.label.isEmpty || semantic.part.label == name,
-      !named(semantic.part, ["Save"])
-    else { throw ExitIssue.conflict }
-    let wrapper = wrappers.first
-    var target = semantic
-    var route = "button"
-    if let wrapper {
-      let children = tree.filter { $0.path.starts(with: wrapper.path) && $0.part.type == .button }
-      guard children.count <= 1, wrapper.part.enabled, !named(wrapper.part, ["Save"]),
-        exitNames.filter({ named(wrapper.part, [$0]) }) == [name],
-        wrapper.part.label.isEmpty || wrapper.part.label == name
-      else { throw ExitIssue.conflict }
-      if let button = buttons.first {
-        guard children == [button] else { throw ExitIssue.duplicate }
-      } else if let child = children.first {
-        guard child.part.label.isEmpty && child.part.identifier.isEmpty else {
-          throw ExitIssue.conflict
-        }
-        target = child
-        route = "child"
-      } else {
-        route = "wrapper"
-      }
-      guard wrapper.part.frame.contains(target.part.frame) else { throw ExitIssue.geometry }
-    }
-    let saves = controls.filter { $0.part.type == .button && named($0.part, ["Save"]) }
-    let fields = controls.filter { $0.part.type == .textField }
-    guard saves.count <= 1, fields.count <= 1 else { throw ExitIssue.duplicate }
-    if let save = saves.first {
-      guard !named(save.part, exitNames), save.part.label.isEmpty || save.part.label == "Save"
-      else { throw ExitIssue.conflict }
-    }
-    if let field = fields.first {
-      guard let value = field.part.field,
-        value.range(
-          of: #"^MediaKit-[A-Fa-f0-9]{8}(-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}(\.jpg)?$"#,
-          options: .regularExpression) != nil
-      else { throw ExitIssue.conflict }
-    }
-    let documents = saves + fields
-    guard !documents.isEmpty else { throw ExitIssue.noWitness }
-    let evidence = [target] + documents
-    let chain = tree.filter { containerType($0.part) != nil }
-    guard chain.filter({ $0.part.type == .sheet }).count <= 1,
-      chain.allSatisfy({ node in
-        evidence.contains(where: { $0.path.starts(with: node.path) })
-          && chain.allSatisfy { $0.path.starts(with: node.path) || node.path.starts(with: $0.path) }
-      }),
-      let owner = chain.last(where: { node in
-        evidence.allSatisfy { $0.path.starts(with: node.path) }
-      }),
-      let kind = containerType(owner.part)
-    else { throw ExitIssue.multipleOwner }
-    let frame = owner.part.frame
-    guard owner.part.enabled, !frame.isEmpty, screen.contains(frame),
-      evidence.allSatisfy({
-        $0.part.enabled && !$0.part.frame.isEmpty && frame.contains($0.part.frame)
-      }),
-      documents.allSatisfy({ document in
-        !document.part.frame.intersects(target.part.frame)
-          && !document.path.starts(with: (wrapper ?? target).path)
-          && !document.path.starts(with: target.path)
-          && !target.path.starts(with: document.path)
-      })
-    else { throw ExitIssue.geometry }
-    let titles = tree.filter { node in
-      node.part.type == .staticText
-        && chain.contains { $0.part.type == .navigationBar && node.path.starts(with: $0.path) }
-    }
-    return Selection(
-      screen: screen, chain: chain, titles: titles, owner: kind, route: route,
-      semantic: name.lowercased(),
-      target: target, wrapper: wrapper, documents: documents)
-  }
-
   private func predicate(_ values: [String]) -> NSPredicate {
     let names = values as NSArray
     return NSPredicate(format: "label IN %@ OR identifier IN %@", names, names)
@@ -745,23 +416,6 @@ final class MediaKitUITests: XCTestCase {
   private func elements(_ query: XCUIElementQuery, _ deadline: TimeInterval) throws -> [XCUIElement]
   {
     try checked(deadline) { query.allElementsBoundByAccessibilityElement }
-  }
-
-  @MainActor
-  private func resolve(
-    _ query: XCUIElementQuery, _ expected: Part, _ deadline: TimeInterval, _ note: ScanNote
-  ) throws
-    -> XCUIElement
-  {
-    let matches = try elements(query, deadline)
-    guard matches.count == 1, let control = matches.first else { throw ExitIssue.duplicate }
-    let current = try projection(control, deadline)
-    guard current.first?.part == expected else {
-      note.change = delta([Node(path: [], part: expected)], Array(current.prefix(1)))
-      throw ExitIssue.changed
-    }
-    guard try checked(deadline, { control.isHittable }) else { throw ExitIssue.unhittable }
-    return control
   }
 
   @MainActor
@@ -776,157 +430,232 @@ final class MediaKitUITests: XCTestCase {
     }
   }
 
+  // Unknown is distinct from an observed zero. No values, coordinates,
+  // labels, IDs or unfiltered error text enter the activity stream.
+  private struct Reading {
+    var buttons = "-"
+    var wrappers = "-"
+    var semantic = "unknown"
+    var target = "-"
+    var save = "-"
+    var field = "-"
+    var owner = "unknown"
+
+    var flags: String {
+      "\(buttons)\(wrappers) \(semantic) \(target)\(save)\(field) \(owner)"
+    }
+  }
+
+  private func journal(_ row: String) {
+    print("MK9D[\(row)]")
+    XCTContext.runActivity(named: "MK9A[\(row)]") { _ in }
+  }
+
+  private func digit(_ number: Int) -> String { String(min(9, number)) }
+  private func bit(_ value: Bool) -> String { value ? "1" : "0" }
+
+  private func meaning(_ part: Part) -> String {
+    let choices = (exitNames + ["Save"]).filter { named(part, [$0]) }
+    guard choices.count == 1, let name = choices.first,
+      part.label.isEmpty || part.label == name
+    else { return "conflict" }
+    return name.lowercased()
+  }
+
+  private var documentField: NSPredicate {
+    NSPredicate(format: "value BEGINSWITH %@", "MediaKit-")
+  }
+
+  private func document(_ part: Part) -> Bool {
+    guard part.type == .textField, let value = part.field else { return false }
+    let name = value.hasSuffix(".jpg") ? String(value.dropLast(4)) : value
+    guard name.hasPrefix("MediaKit-") else { return false }
+    let id = String(name.dropFirst("MediaKit-".count))
+    return id.utf8.count == 36 && UUID(uuidString: id) != nil
+  }
+
   @MainActor
-  private func verifyContext(
-    _ app: XCUIApplication, tree: [Node], background: [Node],
-    owner: Node, deadline: TimeInterval, note: ScanNote
-  ) throws -> [Node] {
-    let field = NSPredicate(format: "value BEGINSWITH %@", "MediaKit-")
-    // A second matching control anywhere, even a disabled look-alike, is ambiguous.
-    let allNames = predicate(exitNames + ["Save"])
-    let controls = tree.filter { relevant($0.part) }
-    let queries: [(XCUIElement.ElementType, XCUIElementQuery)] = [
-      (.button, app.buttons.matching(allNames)), (.other, app.otherElements.matching(allNames)),
-      (.textField, app.textFields.matching(field)),
-    ]
-    if note.phase != "action" { note.phase = "counts" }
-    for (kind, query) in queries {
-      let expected = controls.filter { $0.part.type == kind }
-      guard try checked(deadline, { query.count == expected.count }) else {
-        throw ExitIssue.conflict
+  private func read(_ handle: XCUIElement, _ deadline: TimeInterval) throws -> Part {
+    guard let part = try projection(handle, deadline).first?.part else {
+      throw ExitIssue.unavailable
+    }
+    return part
+  }
+
+  @MainActor
+  private func hit(_ handle: XCUIElement, _ part: Part, _ deadline: TimeInterval) throws -> Bool {
+    guard part.enabled, !part.frame.isEmpty else { return false }
+    return try checked(deadline) { handle.isHittable }
+  }
+
+  // Only typed, presented owners can qualify. Do not rank branches by size
+  // or compare unrelated descendants. The owner must contain ALL three live
+  // controls. A duplicate or a partial competing owner is ambiguous.
+  @MainActor
+  private func owner(
+    _ app: XCUIApplication, _ controls: [Part], _ background: [Node], _ screen: CGRect,
+    _ deadline: TimeInterval
+  ) throws -> (XCUIElement, Part) {
+    let names = predicate(exitNames + ["Save"])
+    let sheets = try elements(app.sheets, deadline)
+    let bars = try elements(app.navigationBars.containing(names), deadline)
+    let tools = try elements(app.toolbars.containing(names), deadline)
+    let scopes = sheets + bars + tools
+    guard !scopes.isEmpty else { throw ExitIssue.noOwner }
+    guard scopes.count == 1, let scope = scopes.first else { throw ExitIssue.competing }
+    let tree = try projection(scope, deadline)
+    guard let part = tree.first?.part, containerType(part) != nil, part.enabled,
+      !part.frame.isEmpty, screen.contains(part.frame),
+      controls.allSatisfy({ part.frame.contains($0.frame) })
+    else { throw ExitIssue.geometry }
+    guard
+      !tree.contains(where: {
+        $0.part.type == .alert || $0.part.identifier == "saveJPEG"
+          || named($0.part, ["MediaKit", "iCloud Drive"])
+      })
+    else { throw ExitIssue.background }
+    let local = tree.filter { relevant($0.part) }
+    guard local.count == controls.count,
+      controls.allSatisfy({ p in
+        local.filter { $0.part == p }.count == 1
+      })
+    else { throw ExitIssue.noOwner }
+    if part.type == .navigationBar, let prior = background.first?.part {
+      guard !part.identifier.isEmpty, part.identifier != prior.identifier else {
+        throw ExitIssue.background
       }
     }
-    // Root recursion can omit remote nodes. Positive contradictions must never
-    // override the scoped read. A partial tree alone can never qualify a route.
-    if note.phase != "action" { note.phase = "root" }
+    for node in local {
+      guard
+        !local.contains(where: {
+          $0.path != node.path && node.path.starts(with: $0.path)
+        })
+      else { throw ExitIssue.conflict }
+    }
+    // A remote subtree may be absent in app recursion. An observed conflicting
+    // control or different typed owner still vetoes the live match.
     let root = try projection(app, deadline)
-    var known = (tree + background).map { $0.part }
-    for node in root {
-      if node.part.type == .alert { throw ExitIssue.alert }
-      if relevant(node.part) || containerType(node.part) != nil {
-        guard let match = known.firstIndex(of: node.part) else { throw ExitIssue.conflict }
-        known.remove(at: match)
-        if relevant(node.part) {
-          let parents = root.filter {
-            containerType($0.part) != nil && node.path.starts(with: $0.path)
-          }
-          if !parents.isEmpty && !parents.contains(where: { $0.part == owner.part }) {
-            throw ExitIssue.conflict
-          }
-        }
-      }
+    var remaining = controls
+    for node in root where relevant(node.part) {
+      guard let index = remaining.firstIndex(of: node.part),
+        !root.contains(where: {
+          containerType($0.part) != nil && node.path.starts(with: $0.path) && $0.part != part
+        })
+      else { throw ExitIssue.conflict }
+      remaining.remove(at: index)
     }
-    return root.filter { relevant($0.part) || containerType($0.part) != nil }
+    guard !root.contains(where: { $0.part.type == .alert }),
+      try checked(deadline, { app.descendants(matching: .any).matching(names).count == 2 })
+    else { throw ExitIssue.conflict }
+    return (scope, part)
+  }
+
+  @MainActor
+  private func resolve(_ query: XCUIElementQuery, _ expected: Part, _ deadline: TimeInterval) throws
+    -> XCUIElement
+  {
+    let matches = try elements(query, deadline)
+    guard matches.count == 1, let handle = matches.first,
+      try read(handle, deadline) == expected, try hit(handle, expected, deadline)
+    else { throw ExitIssue.changed }
+    return handle
   }
 
   @MainActor
   private func sample(
-    _ app: XCUIApplication, background: [Node], deadline: TimeInterval,
-    bars: inout Int, note: ScanNote = ScanNote()
+    _ app: XCUIApplication, _ background: [Node], _ deadline: TimeInterval, _ reading: inout Reading
   ) throws -> Control {
-    let dismiss = predicate(exitNames)
-    let found = try checked(deadline) { app.buttons.matching(dismiss).count }
-    note.counts[0] = digit(found)
-    guard found <= 1 else { throw ExitIssue.duplicate }
-    if found == 0 {
-      let wrappers = try checked(deadline) { app.otherElements.matching(dismiss).count }
-      note.counts[1] = digit(wrappers)
-      guard wrappers > 0
-      else { throw ExitIssue.noTarget }
-    }
     try unobstructed(app, deadline)
-    note.phase = "containers"
+    let names = predicate(exitNames)
+    let buttons = try elements(app.buttons.matching(names), deadline)
+    reading.buttons = digit(buttons.count)
+    let wrappers = try elements(app.otherElements.matching(names), deadline)
+    reading.wrappers = digit(wrappers.count)
+    guard buttons.count + wrappers.count <= 1 else { throw ExitIssue.duplicate }
+    guard let target = buttons.first ?? wrappers.first else { throw ExitIssue.noTarget }
+    let dismissal = try read(target, deadline)
+    reading.semantic = meaning(dismissal)
+    guard reading.semantic != "conflict", reading.semantic != "save",
+      dismissal.type == (buttons.isEmpty ? .other : .button)
+    else { throw ExitIssue.conflict }
+    reading.target = bit(try hit(target, dismissal, deadline))
+
+    // Measure document identity independently of interaction readiness.
+    let saves = try elements(app.buttons.matching(savePredicate), deadline)
+    let fields = try elements(app.textFields.matching(documentField), deadline)
+    guard saves.count <= 1, fields.count <= 1 else { throw ExitIssue.duplicate }
+    guard let save = saves.first, let field = fields.first else { throw ExitIssue.noDocument }
+    let savePart = try read(save, deadline)
+    let fieldPart = try read(field, deadline)
+    guard savePart.type == .button, meaning(savePart) == "save" else { throw ExitIssue.conflict }
+    guard document(fieldPart) else { throw ExitIssue.badField }
+    reading.save = bit(try hit(save, savePart, deadline))
+    reading.field = bit(try hit(field, fieldPart, deadline))
+    guard reading.save == "1", reading.field == "1" else { throw ExitIssue.blockedDocument }
+    guard !buttons.isEmpty else {
+      throw reading.target == "0" ? ExitIssue.blockedWrapper : ExitIssue.nonButton
+    }
+    guard reading.target == "1" else { throw ExitIssue.blockedButton }
+    guard !dismissal.frame.intersects(savePart.frame),
+      !dismissal.frame.intersects(fieldPart.frame), !savePart.frame.intersects(fieldPart.frame)
+    else { throw ExitIssue.geometry }
     let screen = try checked(deadline) { app.frame }
-    let navigation = try elements(app.navigationBars, deadline)
-    bars = min(2, navigation.count)
-    note.counts[2] = digit(navigation.count)
-    let tools = try elements(app.toolbars, deadline)
-    note.counts[3] = digit(tools.count)
-    let sheets = try elements(app.sheets, deadline)
-    note.counts[4] = digit(sheets.count)
-    guard sheets.count <= 1, navigation.count + tools.count <= 4 else {
-      throw ExitIssue.multipleOwner
-    }
-
-    // A complete positive live subtree is mandatory even if root recursion is sparse.
-    // Exclude only the exact pre-presentation MediaKit bar, at most once.
-    var excluded = false
-    var scopes = [(element: XCUIElement, nodes: [Node])]()
-    note.phase = "project"
-    for element in sheets + navigation + tools {
-      let nodes = try projection(element, deadline)
-      note.trees.append(nodes)
-      if !background.isEmpty && nodes == background {
-        guard !excluded else { throw ExitIssue.foreignBar }
-        excluded = true
-      } else {
-        scopes.append((element, nodes))
-      }
-    }
-    note.phase = "outer"
-    guard let outer = scopes.max(by: { $0.nodes.count < $1.nodes.count }) else {
-      throw ExitIssue.noOwner
-    }
-    let tree = outer.nodes
-    note.outer = note.trees.firstIndex(where: { $0 == tree }).map { String($0) } ?? "-"
-    note.phase = "select"
-    let chosen = try select(tree, on: screen)
-    note.phase = "pair"
-    var handles = [XCUIElement]()
-    var remaining = scopes
-    for node in chosen.chain {
-      let branch = subtree(tree, at: node.path)
-      let indices = remaining.indices.filter { remaining[$0].nodes == branch }
-      if indices.count != 1,
-        let candidate = remaining.first(where: {
-          $0.nodes.first?.part.type == node.part.type
-        })
-      {
-        note.change = delta(branch, candidate.nodes)
-      }
-      guard indices.count == 1, let index = indices.first else { throw ExitIssue.multipleOwner }
-      handles.append(remaining.remove(at: index).element)
-    }
-    note.phase = "leftover"
-    guard remaining.isEmpty else { throw ExitIssue.foreignBar }
-    guard
-      let index = chosen.chain.lastIndex(where: { node in
-        ([chosen.target] + chosen.documents).allSatisfy { $0.path.starts(with: node.path) }
-      })
-    else { throw ExitIssue.noOwner }
-    let owner = handles[index]
-    let targetQuery: XCUIElementQuery
-    switch chosen.route {
-    case "button": targetQuery = owner.buttons.matching(dismiss)
-    case "child": targetQuery = owner.otherElements.matching(dismiss).buttons
-    default: targetQuery = owner.otherElements.matching(dismiss)
-    }
-    let field = NSPredicate(format: "value BEGINSWITH %@", "MediaKit-")
-    var witnesses = [XCUIElement]()
-    note.phase = "witness"
-    for node in chosen.documents {
-      let query =
-        node.part.type == .button
-        ? owner.buttons.matching(savePredicate) : owner.textFields.matching(field)
-      witnesses.append(try resolve(query, node.part, deadline, note))
-    }
-
-    note.phase = "context"
-    let context = try verifyContext(
-      app, tree: tree, background: background, owner: chosen.chain[index], deadline: deadline,
-      note: note)
-    note.phase = "target"
-    let target = try resolve(targetQuery, chosen.target.part, deadline, note)
+    let (scope, part) = try owner(
+      app, [dismissal, savePart, fieldPart], background, screen, deadline)
+    guard let kind = containerType(part) else { throw ExitIssue.noOwner }
+    reading.owner = kind
+    let witness = try resolve(scope.buttons.matching(savePredicate), savePart, deadline)
+    let document = try resolve(scope.textFields.matching(documentField), fieldPart, deadline)
+    let control = try resolve(scope.buttons.matching(names), dismissal, deadline)
     try unobstructed(app, deadline)
-    note.phase = "compare"
-    let after = try projection(outer.element, deadline)
-    note.change = delta(tree, after)
-    guard after == tree, try checked(deadline, { app.frame == screen }),
-      try checked(deadline, { target.isHittable }), let witness = witnesses.first
-    else { throw ExitIssue.changed }
+    let selection = Selection(
+      screen: screen, owner: kind, ownerID: part.identifier, frame: part.frame,
+      semantic: reading.semantic, target: dismissal, save: savePart, field: fieldPart)
     return Control(
-      selection: chosen, container: owner, outer: outer.element, before: tree, context: context,
-      scopeCounts: [navigation.count, tools.count, sheets.count], target: target, witness: witness)
+      selection: selection, container: scope, target: control, witness: witness, field: document)
+  }
+
+  // One short read-only survey per unresolved presentation. A generic
+  // ancestor that also contains the presenter is reported separately. Neither
+  // result may flow into sample() or authorize a tap or gesture.
+  @MainActor
+  private func inspectBoundary(_ app: XCUIApplication, flow: String, origin: TimeInterval) {
+    func ms() -> Int { Int((uptime() - origin) * 1000) }
+    let start = ms()
+    let deadline = uptime() + 10
+    let names = predicate(exitNames)
+    var flags = Array(repeating: "-", count: 10)
+    var result = "complete"
+    var child = "unknown"
+    defer { journal("\(flow) probe \(start) \(ms()) \(result) \(flags.joined()) \(child)") }
+    do {
+      let wrapper = app.otherElements.matching(names)
+      flags[0] = digit(try checked(deadline) { app.buttons.matching(names).count })
+      flags[1] = digit(try checked(deadline) { wrapper.count })
+      let children = try elements(wrapper.buttons, deadline)
+      flags[2] = digit(children.count)
+      if children.count == 1, let single = children.first {
+        let part = try read(single, deadline)
+        let namedExit = named(part, exitNames) && !named(part, ["Save"])
+        let actionable = try hit(single, part, deadline)
+        child = "button" + bit(namedExit) + bit(actionable)
+      }
+      flags[3] = digit(try checked(deadline) { app.navigationBars.buttons.matching(names).count })
+      flags[4] = digit(try checked(deadline) { app.toolbars.buttons.matching(names).count })
+      flags[5] = digit(try checked(deadline) { app.sheets.buttons.matching(names).count })
+      let common = app.otherElements.containing(names).containing(savePredicate)
+        .containing(.textField, identifier: nil)
+      flags[6] = digit(try checked(deadline) { common.count })
+      flags[7] = digit(
+        try checked(deadline) {
+          common.containing(.button, identifier: "saveJPEG").count
+        })
+      let root = try projection(app, deadline)
+      flags[8] = digit(root.filter { named($0.part, exitNames) }.count)
+      flags[9] = digit(root.filter { named($0.part, ["Save"]) || document($0.part) }.count)
+    } catch {
+      result = uptime() >= deadline ? "limit" : "unavailable"
+    }
   }
 
   @MainActor
@@ -937,27 +666,12 @@ final class MediaKitUITests: XCTestCase {
     let start = ms()
     let deadline = origin + Double(start + 90_000) / 1000
     receipt("MKDiscover v=7 ms=\(start)")
-    var journal = Journal(flow: "cancel")
-    journal.emit("open \(start)")
-    var index = 0
-    var outcome = "unresolved"
-    var boundary = "deadlineBefore"
-    defer { journal.emit("end \(ms()) \(outcome) \(index) \(boundary)") }
-    var prior: [[Node]]?
-    func capture(_ note: ScanNote, _ i: Int, _ kind: String, _ begin: Int, _ reason: String) {
-      let signature = scanShape(note, background, prior)
-      journal.emit("scan \(begin) \(ms()) \(i) \(kind) \(reason) \(signature)")
-      prior = note.trees
-    }
+    journal("cancel open \(start)")
     var previous: Observation?
+    var index = 0
     var lastEnd = start - 250
-    var lastReason = ""
-    var bars = -1
-    func report(_ reason: String, _ begin: Int, stop: Bool) {
-      let event = stop ? "stop" : "observe"
-      let flags = "reason=\(reason) bars=\(bars) active=\(app.state == .runningForeground ? 1 : 0)"
-      traceUI("MKScan v=7 event=\(event) i=\(index) from=\(begin) to=\(ms()) \(flags)")
-    }
+    var terminal = "deadlineBefore"
+    defer { journal("cancel end \(index) \(ms()) \(terminal)") }
     while uptime() < deadline {
       let gap = lastEnd + 250 - ms()
       if gap > 0 {
@@ -966,59 +680,49 @@ final class MediaKitUITests: XCTestCase {
         continue
       }
       index += 1
-      let begin = ms()
-      bars = -1
-      var note = ScanNote()
-      var sampledAt = begin
-      var verifying = false
+      var begin = ms()
+      var reading = Reading()
+      var kind = "trial"
+      func record(_ reason: String, end: Int) {
+        journal("cancel \(kind) \(index) \(begin) \(end) \(reason) \(reading.flags)")
+      }
       do {
-        let observed = try sample(
-          app, background: background, deadline: deadline, bars: &bars, note: note)
+        let result = try sample(app, background, deadline, &reading)
         lastEnd = ms()
-        let choice = observed.selection
+        let choice = result.selection
         let current = Observation(start: begin, end: lastEnd, index: index, selection: choice)
         guard let first = previous, first.selection == choice else {
-          capture(note, index, "trial", begin, previous == nil ? "first" : "shift")
+          record(previous == nil ? "first" : "shift", end: lastEnd)
           previous = current
-          report(lastReason == "matched" ? "changed" : "first", begin, stop: false)
-          lastReason = "matched"
           continue
         }
-
-        capture(note, index, "trial", begin, "repeat")
-        note = ScanNote()
-        verifying = true
-        let check = ms()
-        sampledAt = check
-        let final = try sample(
-          app, background: background, deadline: deadline, bars: &bars, note: note)
-        note.phase = "decision"
+        record("repeat", end: lastEnd)
+        kind = "fresh"
+        begin = ms()
+        reading = Reading()
+        let final = try sample(app, background, deadline, &reading)
         guard final.selection == choice else { throw ExitIssue.finalMismatch }
-        let fresh = Observation(start: check, end: ms(), index: index, selection: final.selection)
-        note.phase = "action"
+        let fresh = Observation(start: begin, end: ms(), index: index, selection: final.selection)
+        record("verified", end: fresh.end)
         receipt(first.marker("first"))
         receipt(current.marker("second"))
         receipt(fresh.marker("fresh"))
         receipt("MKChosen v=7 i=\(index) route=\(choice.route)")
         receipt("MKExit v=7 route=\(choice.route) phase=selected")
-        try unobstructed(app, deadline)
-        let counts = try [
-          checked(deadline, { app.navigationBars.count }),
-          checked(deadline, { app.toolbars.count }), checked(deadline, { app.sheets.count }),
-        ]
-        guard counts == final.scopeCounts,
-          let owner = choice.chain.last(where: { node in
-            ([choice.target] + choice.documents).allSatisfy { $0.path.starts(with: node.path) }
-          }),
-          try verifyContext(
-            app, tree: final.before, background: background, owner: owner, deadline: deadline,
-            note: note)
-            == final.context,
+        kind = "action"
+        begin = ms()
+        reading = Reading()
+        let action = try sample(app, background, deadline, &reading)
+        let owner = try read(final.container, deadline)
+        guard action.selection == choice, containerType(owner) == choice.owner,
+          owner.enabled, owner.identifier == choice.ownerID, owner.frame == choice.frame,
+          try checked(deadline, { app.frame == choice.screen }),
           try checked(deadline, { final.container.exists }),
-          try projection(final.outer, deadline) == final.before,
-          try projection(final.witness, deadline).first?.part == choice.documents.first?.part,
+          try read(final.witness, deadline) == choice.save,
           try checked(deadline, { final.witness.isHittable }),
-          try projection(final.target, deadline).first?.part == choice.target.part,
+          try read(final.field, deadline) == choice.field,
+          try checked(deadline, { final.field.isHittable }),
+          try read(final.target, deadline) == choice.target,
           try checked(deadline, { final.target.isHittable }),
           try checked(deadline, { app.state == .runningForeground })
         else { throw ExitIssue.finalMismatch }
@@ -1026,25 +730,20 @@ final class MediaKitUITests: XCTestCase {
         guard uptime() < deadline, ms() - start < 90_000 else { throw ExitIssue.deadlineAfter }
         final.target.tap()
         receipt("MKDone v=7 ms=\(ms())")
-        capture(note, index, "fresh", sampledAt, "tapped")
-        boundary = "tapped"
-        outcome = "interacted"
+        record("tapped", end: ms())
+        terminal = "tapped"
         return final
       } catch {
         let issue = (error as? ExitIssue) ?? .unavailable
-        capture(note, index, verifying ? "fresh" : "trial", sampledAt, issue.rawValue)
-        let stop = verifying || uptime() >= deadline
-        if stop || lastReason != issue.rawValue || previous != nil {
-          report(issue.rawValue, begin, stop: stop)
-        }
-        if stop { boundary = issue.rawValue }
-        if stop { return nil }
-        lastReason = issue.rawValue
         lastEnd = ms()
+        record(issue.rawValue, end: lastEnd)
+        if kind != "trial" || uptime() >= deadline {
+          terminal = issue.rawValue
+          return nil
+        }
         previous = nil
       }
     }
-    report(ExitIssue.deadlineBefore.rawValue, start, stop: true)
     return nil
   }
 
@@ -1064,9 +763,7 @@ final class MediaKitUITests: XCTestCase {
   }
 
   @MainActor
-  private func localSave(
-    _ app: XCUIApplication, enteredFolder: inout Bool, flow: String, origin: TimeInterval
-  ) -> XCUIElement? {
+  private func localSave(_ app: XCUIApplication, enteredFolder: inout Bool) -> XCUIElement? {
     let root = "On My iPhone"
     let folder = "MediaKit Local Test"
     let save = saveButtons(app)
@@ -1076,7 +773,6 @@ final class MediaKitUITests: XCTestCase {
       return nil
     }
     // The save action may enter the tree before Files restores its directory.
-    survey(app, flow: flow, origin: origin)
     hierarchy(app, "save")
     let deadline = ProcessInfo.processInfo.systemUptime + 2
     while !title(root, in: app) && !(enteredFolder && title(folder, in: app))
@@ -1170,7 +866,9 @@ final class MediaKitUITests: XCTestCase {
     }
     XCTAssertTrue(actionable(dismissButtons(app)).isEmpty)
     XCTAssertEqual(saveButtons(app).count, 0)
-    guard let before = try? projection(app, uptime() + 10),
+    guard app.descendants(matching: .any).matching(predicate(exitNames + ["Save"])).count == 0,
+      app.textFields.matching(documentField).count == 0,
+      let before = try? projection(app, uptime() + 10),
       let background = try? baseline(before)
     else {
       XCTFail("Unverified exporter baseline")
@@ -1180,8 +878,7 @@ final class MediaKitUITests: XCTestCase {
     launchSheet.tap()
     transition(app, "export", "tapped")
     guard let exit = dismissExport(app, background: background, origin: origin) else {
-      survey(app, flow: "late1", origin: origin, background: background)
-      survey(app, flow: "late2", origin: origin, background: background, reverse: true)
+      inspectBoundary(app, flow: "cancel", origin: origin)
       hierarchy(app, "export")
       XCTFail("The Files export sheet did not present a unique dismissal control")
       return
@@ -1190,6 +887,7 @@ final class MediaKitUITests: XCTestCase {
     let documentWitness = exit.witness
     XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
     XCTAssertTrue(documentWitness.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(exit.field.waitForNonExistence(timeout: 5))
     XCTAssertTrue(exit.container.waitForNonExistence(timeout: 5))
     XCTAssertEqual(
       app.textFields.matching(NSPredicate(format: "value BEGINSWITH %@", "MediaKit-")).count, 0)
@@ -1246,7 +944,7 @@ final class MediaKitUITests: XCTestCase {
         transition(app, flow, "presenter")
         open.tap()
         transition(app, flow, "tapped")
-        guard let save = localSave(app, enteredFolder: &enteredFolder, flow: flow, origin: origin)
+        guard let save = localSave(app, enteredFolder: &enteredFolder)
         else { return }
         // A previous save's confirmation must disappear before a new one counts.
         XCTAssertFalse(confirmed.exists)
@@ -1256,6 +954,7 @@ final class MediaKitUITests: XCTestCase {
           XCTFail("Expected writable On My iPhone destination")
           return
         }
+        let opened = Int((uptime() - origin) * 1000)
         transition(app, flow, "writable")
         save.tap()
         guard save.waitForNonExistence(timeout: 10), confirmed.waitForExistence(timeout: 10),
@@ -1266,6 +965,8 @@ final class MediaKitUITests: XCTestCase {
         }
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         transition(app, flow, "confirmed")
+        let returned = Int((uptime() - origin) * 1000)
+        journal("save confirmed \(index + 1) \(opened) \(returned)")
       }
       XCTAssertTrue(present.isEnabled)
       // A save callback and an enabled button alone cannot identify which
