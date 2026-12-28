@@ -62,6 +62,33 @@ def identity(raw):
     return raw.removesuffix("()").replace(".", "/") in (CANCEL, CANCEL.split("/", 1)[1])
 
 
+def native_activities(payload, method):
+    """One captured method, one run. Never concatenate retries or search arbitrary JSON."""
+    require(type(payload) is dict and type(payload.get("testIdentifier")) is str
+            and payload["testIdentifier"].removesuffix("()").replace(".", "/")
+            in (method, method.split("/", 1)[1]), "missing or foreign test identifier")
+    runs = payload.get("testRuns")
+    require(type(runs) is list and len(runs) == 1 and type(runs[0]) is dict
+            and type(runs[0].get("activities")) is list, "missing or competing test runs")
+    raw = json.dumps(payload)
+    for key in ("testRuns", "testIdentifier", "activities"):
+        require(raw.count('"' + key + '":') == 1, "ambiguous native envelope")
+    require(not any('"' + k + '":' in raw for k in ("children", "testCases", "repetitions"))
+            and all("childActivities" not in obj for obj in (payload, runs[0])),
+            "competing activity roots")
+    def verify(nodes, depth=0):
+        require(type(nodes) is list and depth < 64, "invalid native child activities")
+        for item in nodes:
+            require(type(item) is dict, "missing activity object")
+            if "name" in item and type(item["name"]) is str:
+                require(not re.search(r"MK(?:7|9|10)A\[", item["name"]), "marker outside activity title")
+            if "childActivities" in item:
+                verify(item["childActivities"], depth+1)
+
+    verify(runs[0]["activities"])
+    return runs[0]["activities"]
+
+
 def ordered(payload, method, tag):
     """Read one ordered method. Count all markers, including any outside recognized titles."""
     require(tag in ("MK7A", "MK9A", "both"), "unknown activity version")
@@ -93,8 +120,12 @@ def ordered(payload, method, tag):
         if children:
             visit(children[0], depth+1)
 
-    visit(payload)
     raw = json.dumps(payload)
+    if '"testRuns":' in raw:
+        visit(native_activities(payload, method))
+    else:
+        # Historical direct activity fixtures. CI10 requires the native envelope separately.
+        visit(payload)
     require(sum(raw.count(key) for key in starts) == len(result), "unattributed activity marker")
     return result
 

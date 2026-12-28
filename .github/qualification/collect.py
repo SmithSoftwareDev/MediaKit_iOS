@@ -95,6 +95,11 @@ def read_result(bundle, command, *extra, limit=45):
 
 def extract(stage, tree, details=None, passed_activities=None):
     expected = ids(stage)
+    require(expected, "unknown test partition")
+    return exact_cases(expected, tree, details, passed_activities)
+
+
+def exact_cases(expected, tree, details=None, passed_activities=None):
     seen = {}
     conflicts = []
 
@@ -224,13 +229,20 @@ def collect(stage, tmp, status, payloads=None):
 
     cases = extract(stage, read_result(bundle, "tests"), details, observe_all if stage in SESSIONS else None)
     require(not activity_failures, "incomplete or conflicting method capture")
-    summary = read_result(bundle, "summary")
+    check_totals(read_result(bundle, "summary"), status, cases)
+    return receipt_record(stage, tmp, cases, receipt)
+
+
+def check_totals(summary, status, cases):
     require(status == 0 and summary.get("result") == "Passed", "nonzero XCTest exit or conflicting result")
     totals = {"passedTests": len(cases), "totalTestCount": len(cases),
               "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
     require(all(type(summary.get(k)) is int and summary[k] == v for k, v in totals.items()),
             "XCTest totals disagree with case inventory")
     require(not summary.get("testFailures"), "unexpected failure record")
+
+
+def receipt_record(stage, tmp, cases, receipt):
     # Pinned source has unhandled, throwing audits inside these exact methods.
     print("Passed", len(cases), "including audit-bearing methods", len(audits(stage)))
     record = {"passed": cases, "audits": audits(stage)}

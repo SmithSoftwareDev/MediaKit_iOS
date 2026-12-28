@@ -30,12 +30,15 @@ def arguments(stage, operation, tmp, device, products=None):
     return args
 
 
-def run(stage, operation, products=None, payloads=None):
+def run(stage, operation, products=None, payloads=None, *, ceiling=None):
     tmp = Path(os.environ["RUNNER_TEMP"])
     check_inventory()
     command = arguments(stage, operation, tmp, os.environ["SIMULATOR_ID"], products)
     log = tmp / (operation + ".log")
     limit = 900 if operation == "build" else 1200
+    if ceiling is not None:
+        require(type(ceiling) is int and 0 < ceiling <= limit, "invalid command ceiling")
+        limit = ceiling
     print("Starting", stage, command[1], "limit", limit, "seconds", flush=True)
     start = time.monotonic()
     try:

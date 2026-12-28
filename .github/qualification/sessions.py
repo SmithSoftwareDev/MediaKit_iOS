@@ -88,21 +88,21 @@ def template(inv, device, tools_record):
     return model, runtime
 
 
-def create(root, lane, tool_record):
+def create(root, lane, tool_record, prior_lanes=SESSIONS):
     # Do not clone any prior app container or navigation state. Trust neither
     # a user-visible device name nor an unverified response from simctl.
     before = inventory()
     model, runtime = template(before, os.environ["SIMULATOR_ID"], tool_record)
     old = {d["udid"].upper() for _, d in entries(before)}
     paths = {Path(d["dataPath"]).resolve() for _, d in entries(before) if "dataPath" in d}
-    for other in SESSIONS:
+    for other in prior_lanes:
         owned = root / other / "owned.json"
         if owned.exists():
             prior = read(owned)
             require(selected(before, prior["id"])[1]["state"] == "Shutdown",
                     "previous simulator still active")
             paths.add(Path(prior["path"]))
-    name = "MediaKit-CI7-" + lane
+    name = ("MediaKit-CI7-" if prior_lanes == SESSIONS else "PickerLab-CI10-") + lane
     created = exports.simctl("device-create", 120, "create", name, model, runtime)
     require(exports.succeeded(created), "fresh simulator creation failed")
     device = created.stdout.decode().strip().upper()
@@ -274,9 +274,23 @@ def observations(lane, device, data, private=None):
 def verify_names(lane, local, private):
     # A count alone cannot distinguish an unintended export from an omitted
     # intentional one. Keep all names in memory on the disposable host.
-    saves = private["save"] if lane == "sequence" else set()
-    require(len(saves) == (2 if lane == "sequence" else 0) and len(private["cancel"]) == 1
-            and saves.isdisjoint(private["cancel"]), "ambiguous synthetic requests")
+    require(lane in CURRENT and type(private) is dict, "invalid request scope")
+    for flow, amount in (("cancel", 1), ("save", 2)):
+        if flow == "save" and lane == "cancel":
+            continue
+        values = private.get(flow)
+        require(type(values) is set and len(values) == amount
+                and all(type(v) is str and UUID.fullmatch(v) for v in values)
+                and len({v.lower() for v in values}) == amount,
+                "missing-or-invalid-" + flow + "-requests")
+    saves = {v.lower() for v in private["save"]} if lane == "sequence" else set()
+    require(saves.isdisjoint(v.lower() for v in private["cancel"]), "ambiguous synthetic requests")
+    match_local(local, saves)
+    print("Host matched intentional saves", len(saves), "cancellation exports 0", flush=True)
+    return {"matchedSaves": len(saves), "cancelExports": 0}
+
+
+def match_local(local, saves):
     copies = exports.copies(local)
     require({exports.NAME.fullmatch(p.name)[1].lower() for p in copies} == saves,
             "local output not bound to an intentional save")
@@ -290,8 +304,6 @@ def verify_names(lane, local, private):
                 pending.append(path)
             elif path.suffix.lower() in (".jpg", ".jpeg") or path.name.lower().startswith("mediakit-"):
                 require(path in copies, "unexpected local image")
-    print("Host matched intentional saves", len(saves), "cancellation exports 0", flush=True)
-    return {"matchedSaves": len(saves), "cancelExports": 0}
 
 
 def cancellation(lane, device, data, folder, private):
@@ -300,6 +312,7 @@ def cancellation(lane, device, data, folder, private):
     require(exports.destination(local) == prepared, "local destination changed")
     result = verify_names(lane, local, private)
     require(exports.destination(local) == prepared, "provider changed while verifying names")
+    require(type(private.get("trace")) is list and private["trace"], "missing-cancellation-trace")
     result["trace"] = private["trace"]
     return result
 

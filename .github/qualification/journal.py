@@ -171,6 +171,8 @@ def examine(lane, payloads, proof, log):
             require(method in payloads, "missing activities")
             source = payloads[method]
             stage = "envelope"
+            if isinstance(source, dict) and "testRuns" in source:
+                print("MK9 native run activities", len(comparison.native_activities(source, method)))
             ordered = comparison.ordered(source, method, "both")
             rows = [v[5:-1] for v in ordered if v.startswith("MK9A[")]
             marks = [v[5:-1] for v in ordered if v.startswith("MK7A[")]

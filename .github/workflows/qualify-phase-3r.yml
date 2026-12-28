@@ -1,13 +1,13 @@
-name: MediaKit Phase 3R native picker ownership
-run-name: Phase 3R CI9 picker observations 54be3f7e2086 · run ${{ github.run_id }}
+name: MediaKit Phase 3R synthetic picker comparison
+run-name: Phase 3R CI10 picker comparison 54be3f7e2086 · run ${{ github.run_id }}
 on:
   push:
-    branches: [qualification/phase-3r-ownership-54be3f7e2086-ci9]
+    branches: [qualification/phase-3r-picker-lab-54be3f7e2086-ci10]
 
 permissions:
   contents: read
 concurrency:
-  group: phase-3r-ownership-54be3f7e2086-ci9
+  group: phase-3r-picker-lab-54be3f7e2086-ci10
   cancel-in-progress: false
 defaults:
   run:
@@ -41,33 +41,66 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = SmithSoftwareDev/MediaKit_iOS
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-ownership-54be3f7e2086-ci9
+          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-picker-lab-54be3f7e2086-ci10
           echo "Run $GITHUB_RUN_ID · CI $GITHUB_SHA · candidate $APP_COMMIT · tree $APP_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
           git init -q .
           printf '#!/bin/sh\nprintf "%%s\\n" "$READ_TOKEN"\n' > "$RUNNER_TEMP/read-askpass"
           chmod 700 "$RUNNER_TEMP/read-askpass"
           if ! GIT_ASKPASS="$RUNNER_TEMP/read-askpass" git -c http.version=HTTP/1.1 fetch \
-            --quiet --depth=3 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
+            --quiet --depth=4 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
             "$GITHUB_REF" 2> "$RUNNER_TEMP/fetch.log"; then
             echo "Pinned checkout unavailable"
             exit 1
           fi
           unset READ_TOKEN
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P FETCH_HEAD)" = "$APP_COMMIT"
+          test "$(git show -s --format=%P FETCH_HEAD)" = 81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4
+          test "$(git rev-parse 'FETCH_HEAD^^{tree}')" = 238a827164a0163bbe6e3151026230cbed08cc74
+          test "$(git show -s --format=%P FETCH_HEAD^)" = "$APP_COMMIT"
           test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
           test "$(git show -s --format=%P "$APP_COMMIT")" = 825d847f10361fe02de5fcdb859f820928405388
           test "$(git rev-parse "$APP_COMMIT^^{tree}")" = 9c4ae2aa55ddc2086e193902055f1b8ee71ab822
           expected_app=$(printf '%s\n' MediaKitUITests/MediaKitUITests.swift)
           test "$(git diff --no-renames --name-only "$APP_COMMIT^" "$APP_COMMIT" | LC_ALL=C sort)" = "$expected_app"
-          files=(atlas.py collect.py comparison.py exports.py gate.py inventory.csv inventory.py journal.py native.py portable.py
-                 reopen.swift sessions.py test_atlas.py test_exports.py test_journal.py test_qualification.py test_queries.py test_reliability.py test_sessions.py toolchain.py)
+          files=(
+            PickerLab/Decision.swift
+            PickerLab/PickerLab.swift
+            PickerLab/PickerLab.xcodeproj/project.pbxproj
+            PickerLab/PickerLab.xcodeproj/xcshareddata/xcschemes/PickerLab.xcscheme
+            PickerLab/PickerLabUITests.swift
+            PickerLab/main.swift
+            atlas.py
+            collect.py
+            comparison.py
+            exports.py
+            gate.py
+            inventory.csv
+            inventory.py
+            journal.py
+            lab.py
+            lab_evidence.py
+            native.py
+            portable.py
+            reopen.swift
+            sessions.py
+            test_atlas.py
+            test_exports.py
+            test_journal.py
+            test_lab.py
+            test_qualification.py
+            test_queries.py
+            test_reliability.py
+            test_sessions.py
+            toolchain.py
+          )
           expected=$(printf '.github/qualification/%s\n' "${files[@]}"
                      printf '.github/workflows/qualify-phase-3r.yml\n')
           test "$(git diff --no-renames --name-only "$APP_COMMIT" FETCH_HEAD | LC_ALL=C sort)" = "$expected"
           mkdir "$RUNNER_TEMP/ci"
           for file in "${files[@]}"; do
             case "$file" in test_*|portable.py|atlas.py) continue ;; esac
+            test "$(git ls-tree FETCH_HEAD -- ".github/qualification/$file" | cut -d' ' -f1)" = 100644
+            mkdir -p "$RUNNER_TEMP/ci/$(dirname "$file")"
             git show "FETCH_HEAD:.github/qualification/$file" > "$RUNNER_TEMP/ci/$file"
           done
           git checkout -q --detach "$APP_COMMIT"
@@ -80,36 +113,85 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u "$RUNNER_TEMP/ci/toolchain.py" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Build app and UI tests for this simulator
+      - name: Build pinned MediaKit UI controls
+        id: control
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" control | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare one synthetic input and build the comparison target
         id: build
-        timeout-minutes: 17
-        run: |
-          set -euo pipefail
-          python3 -u "$RUNNER_TEMP/ci/native.py" build | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Compare all five UI methods on one fresh simulator
-        id: sequence
         if: >-
-          !cancelled() && steps.pinned.outcome == 'success' &&
-          steps.tools.outcome == 'success' && steps.build.outcome == 'success'
-        timeout-minutes: 50
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success'
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          python3 -u "$RUNNER_TEMP/ci/sessions.py" sequence | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Verify the native cancellation route and require zero files
-        id: cancel
+          python3 -u "$RUNNER_TEMP/ci/lab.py" build | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: C · Original importer cancellation on a clean device
+        id: importer
         if: >-
-          !cancelled() && steps.pinned.outcome == 'success' &&
-          steps.tools.outcome == 'success' && steps.build.outcome == 'success'
-        timeout-minutes: 35
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.control.outcome == 'success'
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          python3 -u "$RUNNER_TEMP/ci/sessions.py" cancel | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Require complete and distinct sessions in both conditions
+          python3 -u "$RUNNER_TEMP/ci/lab.py" importer | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A · SwiftUI cancellation
+        id: swiftCancel
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.build.outcome == 'success'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" swiftCancel | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: B · UIKit copy cancellation
+        id: kitCancel
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.build.outcome == 'success'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" kitCancel | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: D · Original two-save method on a clean device
+        id: coldSave
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.control.outcome == 'success'
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" coldSave | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A · SwiftUI local save pair
+        id: swiftSaves
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.build.outcome == 'success'
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" swiftSaves | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: B · UIKit local copy pair
+        id: kitSaves
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.build.outcome == 'success'
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" kitSaves | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: E · Original cancellation then original save pair on one device
+        id: afterCancel
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.control.outcome == 'success'
+        timeout-minutes: 21
+        run: |
+          set -euo pipefail
+          python3 -u "$RUNNER_TEMP/ci/lab.py" afterCancel | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Require the full diagnostic matrix including shutdown
         id: report
-        timeout-minutes: 3
-        if: ${{ !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' }}
+        if: >-
+          !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success'
+        timeout-minutes: 2
         env:
           STEPS_JSON: ${{ toJSON(steps) }}
         run: |
           set -euo pipefail
-          python3 -u "$RUNNER_TEMP/ci/sessions.py" report | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -u "$RUNNER_TEMP/ci/lab.py" report | tee -a "$GITHUB_STEP_SUMMARY"

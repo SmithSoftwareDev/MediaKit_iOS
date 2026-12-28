@@ -1,0 +1,224 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {
+  };
+  objectVersion = 56;
+  objects = {
+    F2AF89B1E33C2C1853F80C29 = {
+      isa = PBXContainerItemProxy;
+      containerPortal = 90732BC09F78735D0CE8F0B3;
+      proxyType = 1;
+      remoteGlobalIDString = 07B7DE67F1804D16640276CB;
+      remoteInfo = PickerLab;
+    };
+    607497AF32FA38600FAFB3F1 = {
+      isa = PBXTargetDependency;
+      target = 07B7DE67F1804D16640276CB;
+      targetProxy = F2AF89B1E33C2C1853F80C29;
+    };
+    101D2C5B10EDD14D88E5081E = {
+      isa = PBXFileReference;
+      path = "PickerLab.swift";
+      lastKnownFileType = "sourcecode.swift";
+      sourceTree = "<group>";
+    };
+    2BB929A2A49BDA02C2CF67F6 = {
+      isa = PBXBuildFile;
+      fileRef = 101D2C5B10EDD14D88E5081E;
+    };
+    0B7E36A3C93FD50BBB878F8B = {
+      isa = PBXFileReference;
+      path = "Fixture.swift";
+      lastKnownFileType = "sourcecode.swift";
+      sourceTree = "<group>";
+    };
+    D23449A149D987CD6F3BAED8 = {
+      isa = PBXBuildFile;
+      fileRef = 0B7E36A3C93FD50BBB878F8B;
+    };
+    A708261974B14CFF9E8EEA9C = {
+      isa = PBXFileReference;
+      path = "PickerLab.app";
+      explicitFileType = "wrapper.application";
+      includeInIndex = 0;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    7E83190EE190324A91B36C06 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (2BB929A2A49BDA02C2CF67F6, D23449A149D987CD6F3BAED8);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    B847318619CF90AF57D97F3F = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    93F06BCD66F2A6427A0EBB4A = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    03F190634197FEDBEC2CFB44 = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "org.example.PickerLab";
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        GENERATE_INFOPLIST_FILE = YES;
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+        INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+      };
+    };
+    24E50C9B052CCEC9E826DDE7 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (03F190634197FEDBEC2CFB44);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Debug;
+    };
+    07B7DE67F1804D16640276CB = {
+      isa = PBXNativeTarget;
+      name = PickerLab;
+      productName = PickerLab;
+      productReference = A708261974B14CFF9E8EEA9C;
+      buildRules = ();
+      dependencies = ();
+      productType = "com.apple.product-type.application";
+      buildPhases = (7E83190EE190324A91B36C06, B847318619CF90AF57D97F3F, 93F06BCD66F2A6427A0EBB4A);
+      buildConfigurationList = 24E50C9B052CCEC9E826DDE7;
+    };
+    3992B965FAA4E8C87C91EB5E = {
+      isa = PBXFileReference;
+      path = "Decision.swift";
+      lastKnownFileType = "sourcecode.swift";
+      sourceTree = "<group>";
+    };
+    18DFE2BE98400248C0F6178F = {
+      isa = PBXBuildFile;
+      fileRef = 3992B965FAA4E8C87C91EB5E;
+    };
+    C5F351560C501BD10A027C65 = {
+      isa = PBXFileReference;
+      path = "PickerLabUITests.swift";
+      lastKnownFileType = "sourcecode.swift";
+      sourceTree = "<group>";
+    };
+    5C42EC8D6BB8847B71F80A32 = {
+      isa = PBXBuildFile;
+      fileRef = C5F351560C501BD10A027C65;
+    };
+    800E04DF7F44ADEFCDA5E1EF = {
+      isa = PBXFileReference;
+      path = "PickerLabUITests.xctest";
+      explicitFileType = "wrapper.cfbundle";
+      includeInIndex = 0;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    806B65ACC6B51D561A4002E6 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (18DFE2BE98400248C0F6178F, 5C42EC8D6BB8847B71F80A32);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    1B359EC18CCB14964864BFDA = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    FD1087DAAFC3A767330A3AF8 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    39E6832E7B62AAF601EAFD2D = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "org.example.PickerLabUITests";
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        GENERATE_INFOPLIST_FILE = YES;
+        TEST_TARGET_NAME = PickerLab;
+        BUNDLE_LOADER = "";
+        LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
+      };
+    };
+    14781014F56D9FCE3651E265 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (39E6832E7B62AAF601EAFD2D);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Debug;
+    };
+    7A9CFD7EAF98F3C5BE1033EA = {
+      isa = PBXNativeTarget;
+      name = PickerLabUITests;
+      productName = PickerLabUITests;
+      productReference = 800E04DF7F44ADEFCDA5E1EF;
+      buildRules = ();
+      dependencies = (607497AF32FA38600FAFB3F1);
+      productType = "com.apple.product-type.bundle.ui-testing";
+      buildPhases = (806B65ACC6B51D561A4002E6, 1B359EC18CCB14964864BFDA, FD1087DAAFC3A767330A3AF8);
+      buildConfigurationList = 14781014F56D9FCE3651E265;
+    };
+    0C6D608EA3FE2D65765F3220 = {
+      isa = PBXGroup;
+      children = (A708261974B14CFF9E8EEA9C, 800E04DF7F44ADEFCDA5E1EF);
+      name = Products;
+      sourceTree = "<group>";
+    };
+    697D4BBD3E481CF7F4806302 = {
+      isa = PBXGroup;
+      children = (101D2C5B10EDD14D88E5081E, 0B7E36A3C93FD50BBB878F8B, 3992B965FAA4E8C87C91EB5E, C5F351560C501BD10A027C65, 0C6D608EA3FE2D65765F3220);
+      sourceTree = "<group>";
+    };
+    0BF72960EB70214CC0A91127 = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = {
+        CLANG_ENABLE_MODULES = YES;
+        SDKROOT = iphonesimulator;
+        SUPPORTED_PLATFORMS = iphonesimulator;
+        TARGETED_DEVICE_FAMILY = 1;
+        CODE_SIGNING_ALLOWED = NO;
+        CODE_SIGNING_REQUIRED = NO;
+        SWIFT_VERSION = "5.0";
+        IPHONEOS_DEPLOYMENT_TARGET = "18.0";
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+        SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+        ENABLE_TESTABILITY = YES;
+      };
+    };
+    CC2F3E8076F322C6C29573B1 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (0BF72960EB70214CC0A91127);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Debug;
+    };
+    90732BC09F78735D0CE8F0B3 = {
+      isa = PBXProject;
+      attributes = {
+        BuildIndependentTargetsInParallel = YES;
+        TargetAttributes = {
+          7A9CFD7EAF98F3C5BE1033EA = {
+            TestTargetID = 07B7DE67F1804D16640276CB;
+          };
+        };
+      };
+      buildConfigurationList = CC2F3E8076F322C6C29573B1;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = en;
+      hasScannedForEncodings = 0;
+      knownRegions = (en, Base);
+      mainGroup = 697D4BBD3E481CF7F4806302;
+      productRefGroup = 0C6D608EA3FE2D65765F3220;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (07B7DE67F1804D16640276CB, 7A9CFD7EAF98F3C5BE1033EA);
+    };
+  };
+  rootObject = 90732BC09F78735D0CE8F0B3;
+}
