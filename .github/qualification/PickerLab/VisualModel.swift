@@ -211,41 +211,41 @@ struct ScopeReading {
   }
 }
 
-// Only this latch crosses queues. Its sole mutable field is protected by the lock.
-// XCTest getters cannot be preempted. Expiry revokes permission to continue even
-// while the main actor is blocked. The watchdog never calls XCTest or touches UI.
+// Only this latch crosses queues. All decisions, including the handoff receipt,
+// sample the same uptime as the launch origin while holding the lock.
 final class StartupWindow: @unchecked Sendable {
   static let milliseconds = 8_000
+  private static var uptime: Int { Int(ProcessInfo.processInfo.systemUptime * 1000) }
   let origin: Int
-  private let cutoff: DispatchTime
   private let lock = NSLock()
   private var closed = false
+  private var last: Int
 
   init(origin: Int) {
     self.origin = origin
-    cutoff = DispatchTime.now() + .milliseconds(Self.milliseconds)
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: cutoff) { [weak self] in
+    last = origin
+    // Scheduling the monitor must not start a second eight-second window.
+    let remaining = max(0, Self.milliseconds - max(0, Self.uptime - origin))
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(remaining)) { [weak self] in
       self?.expire()
     }
   }
 
   private func expire() {
     lock.lock()
-    closed = true
-    lock.unlock()
+    defer { lock.unlock() }
+    if Self.uptime - origin >= Self.milliseconds { closed = true }
   }
 
-  // Check the clocks under the lock too. A delayed watchdog can never extend the window.
-  func admit(_ stamp: Int, finish: Bool = false) -> Bool {
+  // A synchronous XCTest call can finish late. Never rely on the monitor firing
+  // before the next decision, or on a timestamp supplied before acquiring the lock.
+  func admit(finish: Bool) -> (stamp: Int, accepted: Bool) {
     lock.lock()
     defer { lock.unlock() }
-    guard !closed, stamp >= origin, stamp - origin < Self.milliseconds,
-      DispatchTime.now() < cutoff
-    else {
-      closed = true
-      return false
-    }
-    if finish { closed = true }
-    return true
+    let stamp = Self.uptime
+    let accepted = !closed && stamp >= last && stamp - origin < Self.milliseconds
+    if !accepted || finish { closed = true }
+    last = stamp
+    return (stamp, accepted)
   }
 }

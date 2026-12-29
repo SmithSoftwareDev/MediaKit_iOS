@@ -23,12 +23,13 @@ final class VisualTests: XCTestCase {
   @MainActor
   @discardableResult
   private func checkpoint(_ window: StartupWindow?, _ mode: String, _ phase: String) throws -> Int {
-    let stamp = now
-    if let window, !window.admit(stamp, finish: phase == "handoff") {
-      event(mode, "expired \(phase) \(window.origin) \(stamp)")
+    guard let window else { return now }
+    let decision = window.admit(finish: phase == "handoff")
+    guard decision.accepted else {
+      event(mode, "expired \(phase) \(window.origin) \(decision.stamp)")
       throw Stop.scope
     }
-    return stamp
+    return decision.stamp
   }
 
   @MainActor
