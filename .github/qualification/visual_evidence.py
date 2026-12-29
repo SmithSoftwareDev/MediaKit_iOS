@@ -1,4 +1,4 @@
-"""CI12 is observation only. No branch of this reader can produce an interaction receipt."""
+"""CI13 is observation only. No branch of this reader can produce an interaction receipt."""
 import json
 import re
 
@@ -7,6 +7,7 @@ import sessions
 from inventory import require
 
 METHODS = {"swiftVisual": "testSwiftVisibility", "kitVisual": "testUIKitVisibility"}
+MAX_ROWS = 30 + 2  # Original envelope plus the request and return. Still at most ten launch polls.
 CLOCK = r"(?:0|[1-9]\d{0,14})"
 WORD = r"(?:none|literal|multiple|uncertain)"
 ROLE = r"(?:none|many|changed|conflict|alternate|(?:wrapper|button)(?:Hit|Blocked|Disabled))"
@@ -26,16 +27,16 @@ def method(mode):
 def journal(mode, data):
     nodes = comparison.native_activities(data, method(mode))
     raw = json.dumps(data)
-    require("MK12D[" not in raw and not re.search(r"MK(?:7|9|10|11)[AD]\[", raw), "foreign journal")
+    require(all(tag == "MK13A[" for tag in re.findall(r"MK[0-9]+[AD]\[", raw)), "foreign journal")
     rows = []
-    prefix = "MK12A[" + mode + " "
+    prefix = "MK13A[" + mode + " "
 
     def visit(items, parent=None):
         for item in items:
             title = item.get("title")
             event = None
-            if type(title) is str and "MK12A[" in title:
-                require(len(rows) < 30 and title.startswith(prefix) and title.endswith("]")
+            if type(title) is str and "MK13A[" in title:
+                require(len(rows) < MAX_ROWS and title.startswith(prefix) and title.endswith("]")
                         and len(title) <= 260 and title.isascii(), "invalid activity")
                 event = title[len(prefix):-1]
                 require((parent is None and event != "schema")
@@ -45,13 +46,13 @@ def journal(mode, data):
             visit(item.get("childActivities", []), event)
 
     visit(nodes)
-    require(len(rows) == raw.count("MK12A[") and len(rows) >= 2
+    require(len(rows) == raw.count("MK13A[") and len(rows) >= 2
             and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
             and rows[1] == "schema", "unattributed or missing activity")
-    print("MK12", mode, "native nested journal", len(rows))
+    print("MK13", mode, "native nested journal", len(rows))
     if rows[-1] in ("stop scope", "stop reference", "stop anchors", "stop capture",
                     "stop imageOrientation", "stop mapping", "stop vision", "stop timing"):
-        print("MK12", mode, rows[-1])
+        print("MK13", mode, rows[-1])
     return rows
 
 
@@ -69,7 +70,7 @@ EXPIRY = re.compile(r"expired (poll|first|alerts|count|device|orientation|frame|
                     + CLOCK + ") (" + CLOCK + ")", re.ASCII)
 
 
-def probe(row, site, index, origin, last, previous):
+def probe(row, site, index, origin, last, previous, *, anchored=False):
     match = SCOPE.fullmatch(row)
     require(match and match[1] == site and int(match[2]) == index, "unexpected readiness stage")
     begin, end = int(match[3]), int(match[4])
@@ -79,7 +80,7 @@ def probe(row, site, index, origin, last, previous):
             and (index == 1 or begin - last >= 200), "stale readiness")
     require((app == "foreground") == (geometry != "unavailable")
             and (alert != "unchecked" or app == "stopped")
-            and (geometry != "changed" or not launch or previous), "conflicting readiness")
+            and (geometry != "changed" or not launch or previous or anchored), "conflicting readiness")
     clear = (app, alert, direction, geometry) == ("foreground", "clear", "portrait", "valid")
     if (alert != "clear" or app == "stopped" or direction not in ("portrait", "unknown")
             or geometry in ("changed", "invalid") or (not launch and not clear)):
@@ -96,16 +97,28 @@ def probe(row, site, index, origin, last, previous):
 
 def calibration(mode, rows, *, emit=False):
     """Return the original frame contract only after all new checks. Empty means verified early stop."""
-    require(mode in METHODS and type(rows) is list and 3 <= len(rows) <= 30
+    require(mode in METHODS and type(rows) is list and 2 <= len(rows) <= MAX_ROWS
             and all(type(r) is str and r.isascii() for r in rows)
             and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
             and rows[1] == "schema", "missing readiness evidence")
+    # Completion only proves the setter returned. The first device read is launch poll one.
+    returned = 0
+    for i, stage in enumerate(("request", "returned"), 2):
+        text = rows[i] if i < len(rows) else ""
+        marker = re.fullmatch("portrait " + stage + " (" + CLOCK + ")", text, re.ASCII)
+        require(marker, "missing portrait request" if i == 2 else "unconfirmed setter return")
+        require(int(marker[1]) >= returned, "reversed portrait setup")
+        returned = int(marker[1])
+        if emit:
+            print("MK13", mode, "portrait", stage, returned)
+    require(not any(row.startswith("portrait ") for row in rows[4:]), "duplicate portrait setup")
+    rows = rows[:2] + rows[4:]
     site = "launch"
     after = None
 
     def stopped(reason):
         if emit:
-            print("MK12", mode, "precalibration", site, reason, "timeline unavailable")
+            print("MK13", mode, "precalibration", site, reason, "timeline unavailable")
         return []
 
     # Only a timed-out launch can use this terminal form. It never grants readiness.
@@ -116,19 +129,22 @@ def calibration(mode, rows, *, emit=False):
         if not item:
             return False
         phase, start, end = item[1], int(item[2]), int(item[3])
-        require((origin is None or start == origin) and end >= max(last, start + 8000)
+        require(start >= returned and (origin is None or start == origin) and end >= max(last, start + 8000)
                 and (phase in ("activity", "handoff") if ready else phase != "handoff")
                 and (offset > 2 or phase != "activity"), "invalid startup expiry")
         if emit:
-            print("MK12", mode, "deadline", phase, "elapsed", end - start)
+            print("MK13", mode, "deadline", phase, "elapsed", end - start)
         return True
 
     if expired(2):
         return stopped("deadline")
-    first = SCOPE.fullmatch(rows[2])
+    first = SCOPE.fullmatch(rows[2]) if len(rows) > 2 else None
     require(first, "missing launch observation")
     origin = int(first[3])
+    require(origin >= returned, "reversed portrait setup")
     last, previous, index, offset = origin, False, 1, 2
+    anchored = False
+    all_unknown = True
     # Only startup may poll. A failed reference check can never be followed by a retry.
     while offset < len(rows):
         if site == "launch" and index > 1:
@@ -136,9 +152,17 @@ def calibration(mode, rows, *, emit=False):
                 return stopped("timing")
             if expired(offset, origin, last):
                 return stopped("deadline")
-        last, previous, decision = probe(rows[offset], site, index, origin, last, previous)
+        last, previous, decision = probe(rows[offset], site, index, origin, last, previous, anchored=anchored)
+        if site == "launch":
+            direction, geometry = SCOPE.fullmatch(rows[offset]).group(7, 8)
+            anchored |= geometry == "valid"
+            all_unknown &= direction == "unknown"
+            if emit and index == 1:
+                print("MK13", mode, "initial readback", direction)
+            if emit and decision == "limit" and all_unknown:
+                print("MK13", mode, "persistent unknown")
         if emit:
-            print("MK12", mode, rows[offset])
+            print("MK13", mode, rows[offset])
         offset += 1
         if decision == "wait":
             index += 1
@@ -154,7 +178,8 @@ def calibration(mode, rows, *, emit=False):
             require(handoff and last <= int(handoff[1]) < origin + 8000, "missing or late handoff")
             last = int(handoff[1])
             if emit:
-                print("MK12", mode, "handoff elapsed", last - origin)
+                print("MK13", mode, "portrait confirmed by consecutive launch polls")
+                print("MK13", mode, "handoff elapsed", last - origin)
             offset += 1
             site, index = REFERENCE[0], 1
             continue
@@ -174,14 +199,14 @@ def calibration(mode, rows, *, emit=False):
     body = rows[offset:]
     require(body and body[0] in ("calibrated 0", "calibrated 1"), "missing calibration")
     if emit:
-        print("MK12", mode, "reference verified", body[0])
+        print("MK13", mode, "reference verified", body[0])
     if len(body) >= 2 and body[-1] == "stop scope":
         failed = SCOPE.fullmatch(body[-2])
         if failed and failed[1] not in ("launch", *REFERENCE):
             require(probe(body[-2], failed[1], 1, origin, last, False)[2] == "reject",
                     "conflicting readiness")
             if emit:
-                print("MK12", mode, "after calibration", body[-2])
+                print("MK13", mode, "after calibration", body[-2])
     require(len(body) >= 3 and body[1] == "baseline", "missing baseline")
     present = re.fullmatch("present (" + CLOCK + ")", body[2], re.ASCII)
     require(present and int(present[1]) >= last, "stale presenter")
@@ -202,7 +227,7 @@ def frames(mode, rows, *, emit=False):
     require(survey and start <= int(survey[1]) < start + 60000, "missing independent survey")
     last = int(survey[1])
     if emit:
-        print("MK12", mode, "unpaired text survey", *survey.groups())
+        print("MK13", mode, "unpaired text survey", *survey.groups())
     samples = []
     for row in rows[6:]:
         if row.startswith("end "):
@@ -220,7 +245,7 @@ def frames(mode, rows, *, emit=False):
                     "contradictory visual and accessibility evidence")
         require((code[8] == "uncalibrated") == (rows[2] == "calibrated 0"), "unverified symbol")
         if emit:
-            print("MK12", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
+            print("MK13", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
         require(start <= last <= begin <= shot <= end < start + 60000
                 and (not samples or samples[-1][1] < shot), "stale or reversed clock")
         samples.append((begin, shot, end, code.groups(), same))

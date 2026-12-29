@@ -1,4 +1,4 @@
-"""Synthetic CI12 contracts only. No native execution or interaction credit."""
+"""Synthetic CI13 contracts only. No native execution or interaction credit."""
 import contextlib
 import io
 import tempfile
@@ -14,7 +14,7 @@ import visual_evidence as ev
 MODE = t.MODES[0]
 CLEAR = "foreground clear portrait valid"
 UNKNOWN = "foreground clear unknown valid"
-FULL = t.with_scope(t.rows())
+FULL = t.launch_and_reference(t.rows())
 
 
 def probe(i, facts, result):
@@ -22,15 +22,106 @@ def probe(i, facts, result):
     return f"scope launch {i} {start} {start + 10} {facts} {result}"
 
 
+class PortraitFixture(unittest.TestCase):
+    def test_initial_readback_comes_from_launch(self):
+        for i, mode in enumerate(t.MODES):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                rows = ev.journal(mode, t.payload(i))
+                self.assertEqual(ev.calibration(mode, rows, emit=True), t.rows(i))
+            text = output.getvalue()
+            keys = ["portrait request", "portrait returned", "initial readback portrait",
+                    "scope launch 1", "scope launch 2", "portrait confirmed", "handoff elapsed"]
+            self.assertEqual([text.index(k) for k in keys], sorted(text.index(k) for k in keys))
+
+    def test_setup_is_required_once_in_order_before_launch(self):
+        for i, mode in enumerate(t.MODES):
+            proof = t.record(i)
+            rows = proof["rows"]
+            request, returned = rows[2:4]
+            for setup in ([], [request], [returned], [returned, request], [request, request, returned],
+                          [request, returned, returned], [request, returned]*2,
+                          ["portrait request 4", "portrait returned 3"], [request, "portrait returned 11"],
+                          ["landscape request 0", returned], [request, "portrait failed 0"]):
+                with self.assertRaises(Invalid):
+                    visual.validate({**proof, "rows": rows[:2]+setup+rows[4:]}, mode, t.SCOPE, "a"*64)
+            for at in range(4, len(rows)+1):
+                with self.assertRaises(Invalid):
+                    ev.outcome(mode, rows[:at]+[request]+rows[at:], t.trace(i), t.CLOCK)
+
+    def test_request_only_and_missing_readback_never_imply_confirmation(self):
+        rows = t.initialized(FULL)
+        for length, reason in [(2, "missing portrait request"), (3, "unconfirmed setter return"),
+                               (4, "missing launch observation")]:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaisesRegex(Invalid, reason):
+                ev.calibration(MODE, rows[:length], emit=True)
+            self.assertEqual("portrait request" in output.getvalue(), length >= 3)
+            self.assertEqual("portrait returned" in output.getvalue(), length >= 4)
+            self.assertNotIn("initial readback", output.getvalue())
+            self.assertNotIn("portrait confirmed", output.getvalue())
+
+    def test_reject_mixed_version_or_unbound_orientation_request(self):
+        for tag in ("MK8A", "MK12A", "MK13D", "MK14A"):
+            data = t.payload()
+            data["testRuns"][0]["activities"].append({"title": tag+"[swiftVisual portrait request 1]"})
+            with self.assertRaises(Invalid):
+                ev.journal(MODE, data)
+
+    def test_unknown_remains_unconfirmed_after_setter_return(self):
+        waiting = [probe(i, UNKNOWN, "wait") for i in range(1, 10)]
+        for facts, persistent in ((UNKNOWN, True), (CLEAR, False)):
+            data = t.initialized(FULL[:2]+waiting+[probe(10, facts, "limit"), "stop scope"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(ev.calibration(MODE, data, emit=True), [])
+            self.assertIn("initial readback unknown", out.getvalue())
+            self.assertEqual("persistent unknown" in out.getvalue(), persistent)
+            self.assertNotIn("portrait confirmed", out.getvalue())
+            with self.assertRaises(Invalid):
+                ev.outcome(MODE, data, t.trace(), t.CLOCK)
+
+    def test_geometry_is_anchored_even_during_unknown_readings(self):
+        change = probe(2, "foreground clear portrait changed", "reject")
+        for first, possible in ((UNKNOWN, True), ("pending clear unknown unavailable", False)):
+            data = t.initialized(FULL[:2]+[probe(1, first, "wait"), change, "stop scope"])
+            if possible:
+                self.assertEqual(ev.calibration(MODE, data), [])
+            else:
+                with self.assertRaises(Invalid):
+                    ev.calibration(MODE, data)
+            with self.assertRaises(Invalid):
+                ev.outcome(MODE, data, t.trace(), t.CLOCK)
+
+    def test_expiry_cannot_precede_fixture_or_create_initial_readback(self):
+        rows = FULL[:2]+["portrait request 1", "portrait returned 10"]
+        failure = ["expired orientation 10 8010", "stop scope"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ev.calibration(MODE, rows+failure, emit=True), [])
+        self.assertNotIn("initial readback", out.getvalue())
+        with self.assertRaises(Invalid):
+            ev.calibration(MODE, rows+["expired orientation 9 8009", "stop scope"])
+
+    def test_untrusted_setup_text_is_never_echoed(self):
+        for i in [2, 3]:
+            data = t.initialized(FULL)
+            data[i] += " PRIVATE_SENTINEL"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaises(Invalid):
+                ev.calibration(MODE, data, emit=True)
+            self.assertNotIn("PRIVATE_SENTINEL", output.getvalue())
+
+
 class Readiness(unittest.TestCase):
     def reject(self, data):
         with self.assertRaises(Invalid):
-            ev.outcome(MODE, data, t.trace(), t.CLOCK)
+            ev.outcome(MODE, t.initialized(data), t.trace(), t.CLOCK)
 
     def stopped(self, data, site):
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
-            self.assertEqual(ev.calibration(MODE, data, emit=True), [])
+            self.assertEqual(ev.calibration(MODE, t.initialized(data), emit=True), [])
         self.assertIn("precalibration " + site + " ", stream.getvalue())
         self.assertIn("timeline unavailable", stream.getvalue())
         self.reject(data)
@@ -53,7 +144,7 @@ class Readiness(unittest.TestCase):
             pre = [probe(1, pending, "wait"), probe(2, CLEAR, "wait"), probe(3, CLEAR, "ready")]
             rest = [row.replace("handoff 290", "handoff 550").replace("300 310", "600 610").replace("420 430", "620 630") for row in FULL[4:]]
             good = FULL[:2]+pre+rest
-            self.assertEqual(ev.outcome(MODE, good, t.trace(), t.CLOCK)[0], "symbolHint")
+            self.assertEqual(ev.outcome(MODE, t.initialized(good), t.trace(), t.CLOCK)[0], "symbolHint")
             self.reject(FULL[:2]+[pre[0], probe(2, CLEAR, "ready")]+rest)
             self.reject(FULL[:2]+[probe(1, CLEAR, "wait"), probe(2, pending, "wait"), pre[-1]]+rest)
 
@@ -118,10 +209,10 @@ class Readiness(unittest.TestCase):
         for wrong in (t.rows(), FULL[:2]+["stop scope"],
                       FULL[:2]+[probe(1, UNKNOWN, "ready")]+FULL[4:], FULL+["completed"]):
             with self.assertRaises(Invalid):
-                visual.validate({**p, "rows": wrong}, MODE, t.SCOPE, "a"*64)
+                visual.validate({**p, "rows": t.initialized(wrong)}, MODE, t.SCOPE, "a"*64)
 
     def test_no_credit_for_legacy_or_console_records(self):
-        for key in ("MK11A[", "MK11D[", "MK12A[", "MK12D["):
+        for key in ("MK11A[", "MK11D[", "MK12A[", "MK12D[", "MK13A[", "MK13D["):
             with self.assertRaises(Invalid):
                 ev.journal(MODE, {**t.payload(), "other": key+"foreign]"})
 
@@ -129,7 +220,7 @@ class Readiness(unittest.TestCase):
         out = io.StringIO()
         for i in range(2, 8):
             with contextlib.redirect_stdout(out), self.assertRaises(Invalid):
-                ev.calibration(MODE, FULL[:i]+[FULL[i]+" PRIVATE_SENTINEL"]+FULL[i+1:], emit=True)
+                ev.calibration(MODE, t.initialized(FULL[:i]+[FULL[i]+" PRIVATE_SENTINEL"]+FULL[i+1:]), emit=True)
         self.assertNotIn("PRIVATE_SENTINEL", out.getvalue())
         self.assertNotIn(t.KEYS[0], out.getvalue())
 
@@ -149,10 +240,10 @@ class Readiness(unittest.TestCase):
                  "frame 1 10600 10800 10900 0 "+t.CODE, "frame 2 11500 11800 11900 1 "+t.CODE, "end 2"]
         app = [[seq, stamp+8000, key] for seq, stamp, key in t.trace()]
         tick = [10300, 13000, 180, 18]
-        self.assertEqual(ev.outcome(MODE, lead+["handoff 8009"]+tail, app, tick)[0], "symbolHint")
+        self.assertEqual(ev.outcome(MODE, t.initialized(lead+["handoff 8009"]+tail), app, tick)[0], "symbolHint")
         for extra in ([], ["handoff 8010"], ["handoff 8210"], ["expired activity 10 8210", "stop scope"]):
             with self.assertRaises(Invalid):
-                ev.outcome(MODE, lead+extra+tail, app, tick)
+                ev.outcome(MODE, t.initialized(lead+extra+tail), app, tick)
 
     def test_expiry_is_terminal_even_during_first_query(self):
         for stage in ("poll", "first", "alerts", "count", "device", "orientation", "frame", "last"):
@@ -168,7 +259,7 @@ class Readiness(unittest.TestCase):
         for bad in ("expired count 0 8210", "expired alerts 10 8009", "expired handoff 10 8210",
                     "expired other 10 8210", "expired poll 10 8210 extra"):
             with self.assertRaises(Invalid):
-                ev.calibration(MODE, FULL[:3]+[bad, "stop scope"])
+                ev.calibration(MODE, t.initialized(FULL[:3]+[bad, "stop scope"]))
         self.reject(FULL[:3]+["expired count 10 8010"]+FULL[3:])
         self.reject(FULL[:4]+["expired handoff 10 8010"]+FULL[4:])
 

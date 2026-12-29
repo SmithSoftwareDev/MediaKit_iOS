@@ -104,7 +104,7 @@ def create(root, lane, tool_record, prior_lanes=SESSIONS):
             paths.add(Path(prior["path"]))
     name = ("MediaKit-CI7-" if prior_lanes == SESSIONS else "PickerLab-CI10-") + lane
     if lane in ("swiftVisual", "kitVisual"):
-        name = "PickerLab-CI12-" + lane
+        name = "PickerLab-CI13-" + lane
     created = exports.simctl("device-create", 120, "create", name, model, runtime)
     require(exports.succeeded(created), "fresh simulator creation failed")
     device = created.stdout.decode().strip().upper()

@@ -28,7 +28,16 @@ def rows(index=0, code=CODE):
             "frame 1 2600 2800 2900 0 " + code, "frame 2 3500 3800 3900 1 " + code, "end 2"]
 
 
+def initialized(data):
+    # Some existing transition scenarios use a synthetic launch origin of zero.
+    return data[:2] + ["portrait request 0", "portrait returned 0"] + data[2:]
+
+
 def with_scope(data):
+    return initialized(launch_and_reference(data))
+
+
+def launch_and_reference(data):
     ok = "foreground clear portrait valid "
     return data[:2] + [
         "scope launch 1 10 20 " + ok + "wait",
@@ -46,7 +55,7 @@ def trace(index=0):
 
 def payload(index=0):
     mode = MODES[index]
-    markers = [{"title": "MK12A[" + mode + " " + text + "]"} for text in with_scope(rows(index))]
+    markers = [{"title": "MK13A[" + mode + " " + text + "]"} for text in with_scope(rows(index))]
     markers[0]["childActivities"] = [markers.pop(1)]
     return dict(testIdentifier=ev.method(mode)+"()", testRuns=[dict(activities=markers)])
 
@@ -73,8 +82,8 @@ class Visibility(unittest.TestCase):
     def test_foreign_method_root_and_competing_run(self):
         data = payload()
         for extra in [dict(testIdentifier="bad"), dict(testRuns=[]), dict(testRuns=data["testRuns"]*2),
-                      dict(activities=[]), dict(children=[]), dict(name="MK12A[foreign]"),
-                      dict(other="MK9A[foreign]"), dict(other="MK12D[unbound]")]:
+                      dict(activities=[]), dict(children=[]), dict(name="MK13A[foreign]"),
+                      dict(other="MK9A[foreign]"), dict(other="MK13D[unbound]")]:
             with self.assertRaises(Invalid):
                 ev.journal(MODES[0], {**data, **extra})
 
@@ -85,7 +94,7 @@ class Visibility(unittest.TestCase):
             if i == 0:
                 items.insert(1, items[0].pop("childActivities")[0])
             elif i == 1:
-                items[1]["title"] = "MK12A[kitVisual baseline]"
+                items[1]["title"] = "MK13A[kitVisual baseline]"
             else:
                 items[0]["name"] = items[0]["title"]
             with self.assertRaises(Invalid):
@@ -225,7 +234,7 @@ class Driver(unittest.TestCase):
             p = record(i)
             folder = self.root / mode
             folder.mkdir()
-            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI12-"+mode,
+            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI13-"+mode,
                            path=str(self.root / str(i))))
             sessions.write(folder / "directory.json", p["directory"])
             sessions.write(folder / "visual.json", p)

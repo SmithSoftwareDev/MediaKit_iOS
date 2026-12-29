@@ -17,7 +17,7 @@ final class VisualTests: XCTestCase {
   private var now: Int { Int(ProcessInfo.processInfo.systemUptime * 1000) }
 
   private func event(_ mode: String, _ text: String) {
-    XCTContext.runActivity(named: "MK12A[\(mode) \(text)]") { _ in }
+    XCTContext.runActivity(named: "MK13A[\(mode) \(text)]") { _ in }
   }
 
   @MainActor
@@ -38,7 +38,8 @@ final class VisualTests: XCTestCase {
     let launch = site == "launch"
     guard launch == (window != nil) else { throw Stop.scope }
     let start = window?.origin ?? now
-    var prior: CGRect?
+    var anchor = expected
+    var previousClear = false
     var previousEnd = start
     for index in 1...(launch ? 10 : 1) {
       let sampled = try checkpoint(window, mode, "poll")
@@ -75,10 +76,10 @@ final class VisualTests: XCTestCase {
       else { state = first == .runningForeground ? .foreground : .pending }
 
       let reading = ScopeReading(app: state, alert: alert, direction: direction,
-                                 frame: frame, expected: prior ?? expected)
+                                 frame: frame, expected: anchor)
       let end = try checkpoint(window, mode, "last")
       let decision = reading.decide(launch: launch, index: index, elapsed: end - start,
-                                    previousClear: prior != nil)
+                                    previousClear: previousClear)
       if launch || site.hasPrefix("ref") || decision != .ready {
         event(mode, "scope \(site) \(index) \(begin) \(end) \(reading.record) \(decision.rawValue)")
       }
@@ -90,7 +91,9 @@ final class VisualTests: XCTestCase {
       case .wait:
         let recorded = try checkpoint(window, mode, "activity")
         previousEnd = end
-        prior = reading.clear ? frame : nil
+        // Unknown orientation breaks the streak but cannot hide a change in foreground geometry.
+        if anchor == nil && reading.geometry == "valid" { anchor = frame }
+        previousClear = reading.clear
         let remaining = StartupWindow.milliseconds - (recorded - start)
         let pause = Double(min(250, remaining)) / 1000
         RunLoop.current.run(until: Date(timeIntervalSinceNow: pause))
@@ -258,10 +261,14 @@ final class VisualTests: XCTestCase {
     continueAfterFailure = false
     let token = UUID().uuidString
     // The random test-only correlation key stays inside the ephemeral result bundle.
-    XCTContext.runActivity(named: "MK12A[\(mode) open \(token)]") { _ in event(mode, "schema") }
+    XCTContext.runActivity(named: "MK13A[\(mode) open \(token)]") { _ in event(mode, "schema") }
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     app.launchEnvironment = ["LAB_MODE": mode, "LAB_ID_1": token]
+    // One fixture request before launch. Only the post-launch polls measure device direction.
+    event(mode, "portrait request \(now)")
+    XCUIDevice.shared.orientation = .portrait
+    event(mode, "portrait returned \(now)")
     app.launch()
     let window = StartupWindow(origin: now)
     let initial = try screen(app, mode, "launch", window: window)
