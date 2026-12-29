@@ -30,6 +30,11 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
   private var index = 0
   private var events = [String]()
   private var inputs = [URL]()
+  var visual: Bool { mode == "swiftVisual" || mode == "kitVisual" }
+  private var firstTick = 0
+  private var lastTick = 0
+  private var maxGap = 0
+  private var ticks = 0
   private var expected: UIDocumentPickerViewController?
   private var failed = false
   private let temp = FileManager.default.temporaryDirectory
@@ -96,6 +101,27 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
     return inputs.allSatisfy { (try? Data(contentsOf: $0)) == jpeg }
   }
 
+  // A separate app-side witness. The UI test cannot make this file by reading a label.
+  private func witness(_ picker: UIDocumentPickerViewController) {
+    guard let window = picker.viewIfLoaded?.window, let scene = window.windowScene,
+      scene.activationState == .foregroundActive, scene.interfaceOrientation == .portrait,
+      scene === root?.viewIfLoaded?.window?.windowScene, intact()
+    else {
+      record("invalid")
+      return
+    }
+    let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
+    if ticks == 0 { firstTick = now } else { maxGap = max(maxGap, now - lastTick) }
+    ticks += 1
+    lastTick = now
+    let proof = "\(mode) \(firstTick) \(lastTick) \(maxGap) \(ticks)"
+    do {
+      try Data(proof.utf8).write(to: temp.appendingPathComponent("VisualWitness"), options: .atomic)
+    } catch {
+      record("invalid")
+    }
+  }
+
   // Observation only. Never drive the presented controller or invoke its delegate.
   private func observe() async {
     let deadline = ProcessInfo.processInfo.systemUptime + 105
@@ -119,6 +145,10 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
               seen = picker
               record("settled")
             }
+            if visual { witness(picker) }
+          } else if visual && seen != nil {
+            record("invalid")
+            return
           }
         } else if let seen, seen.viewIfLoaded?.window == nil, parent.viewIfLoaded?.window != nil {
           guard intact() else {
@@ -129,6 +159,10 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
           busy = false
           return
         }
+      }
+      if visual && seen != nil && root == nil {
+        record("invalid")
+        return
       }
       try? await Task.sleep(for: .milliseconds(150))
     }
@@ -196,10 +230,26 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
 struct PickerLab: App {
   @StateObject private var model = Observation()
   @State private var exporting = false
+  @State private var reference = true
 
   var body: some Scene {
     WindowGroup {
-      if let jpeg = model.jpeg {
+      if model.visual && reference {
+        // Synthetic static targets. These do not invoke a cancellation or a save.
+        VStack(spacing: 20) {
+          Text("Cancel").accessibilityIdentifier("referenceCancel")
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Spacer()
+          Image(systemName: "xmark").font(.system(size: 20, weight: .semibold))
+            .frame(width: 44, height: 44).accessibilityLabel("Reference symbol")
+            .accessibilityIdentifier("referenceX")
+          Spacer()
+          Text("Save").accessibilityIdentifier("referenceSave")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+          Button("Continue") { reference = false }.accessibilityIdentifier("referenceDone")
+        }
+        .font(.title).padding(42)
+      } else if let jpeg = model.jpeg {
         VStack {
           Text(model.status).accessibilityIdentifier("outcome")
           Text(String(jpeg.count)).accessibilityIdentifier("size")
