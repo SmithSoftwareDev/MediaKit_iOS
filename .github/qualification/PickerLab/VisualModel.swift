@@ -6,9 +6,13 @@ struct ScreenMap: Equatable {
   let width: Int
   let height: Int
 
+  static func validScreen(_ screen: CGRect) -> Bool {
+    screen.origin == .zero && screen.size.width >= 300 && screen.size.height > screen.size.width
+      && screen.size.height <= 1500
+  }
+
   init?(_ screen: CGRect, width: Int, height: Int, portrait: Bool) {
-    guard portrait, screen.origin == .zero, screen.width >= 300, screen.height > screen.width,
-      screen.height <= 1500, (300...3000).contains(width), (width...5000).contains(height),
+    guard portrait, Self.validScreen(screen), (300...3000).contains(width), (width...5000).contains(height),
       width * height <= 8_000_000
     else { return nil }
     let sx = CGFloat(width) / screen.width
@@ -158,5 +162,50 @@ struct FrameReading {
       }
     }
     return true
+  }
+}
+
+// Only the launch phase may wait. A subsequent scope change invalidates this observation.
+struct ScopeReading {
+  enum App: String { case foreground, pending, stopped, changed }
+  enum Direction: String { case portrait, unknown, inverted, landscape, flat, other }
+  enum Decision: String { case wait, ready, reject, deadline, limit }
+
+  let app: App
+  let alert: Bool?
+  let direction: Direction
+  let geometry: String
+
+  init(app: App, alert: Bool?, direction: Direction, frame: CGRect, expected: CGRect?) {
+    self.app = app
+    self.alert = alert
+    self.direction = direction
+    if app != .foreground {
+      geometry = "unavailable"
+    } else if !ScreenMap.validScreen(frame) {
+      geometry = "invalid"
+    } else {
+      geometry = expected == nil || frame == expected ? "valid" : "changed"
+    }
+  }
+
+  var record: String {
+    let alerts = alert.map { $0 ? "alert" : "clear" } ?? "unchecked"
+    return [app.rawValue, alerts, direction.rawValue, geometry].joined(separator: " ")
+  }
+
+  var clear: Bool {
+    app == .foreground && alert == false && direction == .portrait && geometry == "valid"
+  }
+
+  func decide(launch: Bool, index: Int, elapsed: Int, previousClear: Bool) -> Decision {
+    guard elapsed >= 0, alert == false, app != .stopped,
+      direction == .portrait || direction == .unknown,
+      geometry == "valid" || geometry == "unavailable"
+    else { return .reject }
+    if !launch { return clear ? .ready : .reject }
+    if elapsed >= 8_000 { return .deadline }
+    if clear && previousClear { return .ready }
+    return index < 10 ? .wait : .limit
   }
 }

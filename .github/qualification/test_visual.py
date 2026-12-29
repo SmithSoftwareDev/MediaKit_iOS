@@ -28,13 +28,24 @@ def rows(index=0, code=CODE):
             "frame 1 2600 2800 2900 0 " + code, "frame 2 3500 3800 3900 1 " + code, "end 2"]
 
 
+def with_scope(data):
+    ok = "foreground clear portrait valid "
+    return data[:2] + [
+        "scope launch 1 10 20 " + ok + "wait",
+        "scope launch 2 270 280 " + ok + "ready",
+        "scope refBefore 1 300 310 " + ok + "ready",
+        "scope refAfter 1 420 430 " + ok + "ready",
+        "scope refVerify 1 700 710 " + ok + "ready",
+    ] + data[2:]
+
+
 def trace(index=0):
     return [[1, 1300, "request"]] + ([] if index else [[1, 1350, "bound"]]) + [[1, 2200, "settled"]]
 
 
 def payload(index=0):
     mode = MODES[index]
-    markers = [{"title": "MK11A[" + mode + " " + text + "]"} for text in rows(index)]
+    markers = [{"title": "MK12A[" + mode + " " + text + "]"} for text in with_scope(rows(index))]
     markers[0]["childActivities"] = [markers.pop(1)]
     return dict(testIdentifier=ev.method(mode)+"()", testRuns=[dict(activities=markers)])
 
@@ -42,13 +53,13 @@ def payload(index=0):
 def record(i):
     return dict(scope=SCOPE, mode=MODES[i], method=[ev.method(MODES[i])],
                 sample="a"*64, original=exports.HEIC, providerEmpty=True,
-                rows=rows(i), app=trace(i), token=KEYS[i].lower(), tick=CLOCK[:],
+                rows=with_scope(rows(i)), app=trace(i), token=KEYS[i].lower(), tick=CLOCK[:],
                 reading=["symbolHint", "wrapperBlocked", "none", "diagonal"],
                 device=KEYS[1-i], directory=[12, 15+i], shutdown=True)
 
 
 def verdict(data=None, beacon=None, events=None):
-    return ev.outcome(MODES[0], rows() if data is None else data,
+    return ev.outcome(MODES[0], with_scope(rows() if data is None else data),
                       trace() if events is None else events, CLOCK if beacon is None else beacon)
 
 
@@ -56,13 +67,13 @@ class Visibility(unittest.TestCase):
     def test_real_shape_with_two_native_path_types(self):
         for i, name in enumerate(MODES):
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(ev.journal(name, payload(i)), rows(i))
+                self.assertEqual(ev.journal(name, payload(i)), with_scope(rows(i)))
 
     def test_foreign_method_root_and_competing_run(self):
         data = payload()
         for extra in [dict(testIdentifier="bad"), dict(testRuns=[]), dict(testRuns=data["testRuns"]*2),
-                      dict(activities=[]), dict(children=[]), dict(name="MK11A[foreign]"),
-                      dict(other="MK9A[foreign]"), dict(other="MK11D[unbound]")]:
+                      dict(activities=[]), dict(children=[]), dict(name="MK12A[foreign]"),
+                      dict(other="MK9A[foreign]"), dict(other="MK12D[unbound]")]:
             with self.assertRaises(Invalid):
                 ev.journal(MODES[0], {**data, **extra})
 
@@ -73,7 +84,7 @@ class Visibility(unittest.TestCase):
             if i == 0:
                 items.insert(1, items[0].pop("childActivities")[0])
             elif i == 1:
-                items[1]["title"] = "MK11A[kitVisual baseline]"
+                items[1]["title"] = "MK12A[kitVisual baseline]"
             else:
                 items[0]["name"] = items[0]["title"]
             with self.assertRaises(Invalid):
@@ -96,7 +107,7 @@ class Visibility(unittest.TestCase):
         for index, name in enumerate(MODES):
             for field in ["none", "bound"]:
                 data = rows(index, CODE.replace("buttonHit none", "buttonHit "+field))
-                self.assertEqual(ev.outcome(name, data, trace(index), CLOCK),
+                self.assertEqual(ev.outcome(name, with_scope(data), trace(index), CLOCK),
                                  ["symbolHint", "wrapperBlocked", field, "diagonal"])
 
     def test_absent_literal_never_means_absent_control(self):
@@ -194,7 +205,7 @@ class Visibility(unittest.TestCase):
                 ev.frames(MODES[0], rows(code=CODE.replace("diagonal", sentinel)), emit=True)
             data = payload()
             data["testRuns"][0]["activities"].append({"title": sentinel})
-            self.assertEqual(ev.journal(MODES[0], data), rows())
+            self.assertEqual(ev.journal(MODES[0], data), with_scope(rows()))
         self.assertNotIn(sentinel, stream.getvalue())
         self.assertNotIn(KEYS[0], stream.getvalue())
 
@@ -213,7 +224,7 @@ class Driver(unittest.TestCase):
             p = record(i)
             folder = self.root / mode
             folder.mkdir()
-            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI11-"+mode,
+            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI12-"+mode,
                            path=str(self.root / str(i))))
             sessions.write(folder / "directory.json", p["directory"])
             sessions.write(folder / "visual.json", p)

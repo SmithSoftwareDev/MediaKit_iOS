@@ -44,13 +44,20 @@ def activities(bundle, mode, status, captured):
     return cases
 
 
-def local_trace(mode, device, data, sample):
+def local_trace(mode, device, data, sample, *, early=False):
     raw = sessions.observe("lab-container", "get_app_container", device, "org.example.PickerLab", "data")
     base = Path(raw.decode().strip())
     tmp = base / "tmp"
     require(base.is_absolute() and not base.is_symlink() and base.is_dir()
             and base.resolve().parent == (data / "Containers/Data/Application").resolve()
             and tmp.is_dir() and not tmp.is_symlink(), "unverified container")
+
+    if early:
+        # This is still a failed method. Unexpected lifecycle evidence is a separate contradiction.
+        require(not any((tmp / n).exists() or (tmp / n).is_symlink() for n in ("LabTrace", "VisualWitness"))
+                and not exports.copies(tmp), "unexpected pre-presentation evidence")
+        print("MK12", mode, "lifecycle unavailable before presentation")
+        return None
 
     def bounded(name):
         path = tmp / name
@@ -64,11 +71,11 @@ def local_trace(mode, device, data, sample):
     with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
         signals, names = lab_evidence.signals(mode, bounded("LabTrace"))
     require(len(signals) <= 12 and len(names) == 1, "unbound request")
-    print("MK11", mode, "lifecycle", *(f"{key}@{ms}" for _, ms, key in signals))
+    print("MK12", mode, "lifecycle", *(f"{key}@{ms}" for _, ms, key in signals))
     tick = bounded("VisualWitness").decode("ascii")
     require(re.fullmatch(mode + r"( [0-9]{1,15}){4}", tick), "unbound witness")
     stamps = list(map(int, tick.split()[1:]))
-    print("MK11", mode, "picker coverage ms and ticks", *stamps)
+    print("MK12", mode, "picker coverage ms and ticks", *stamps)
     staged = exports.copies(tmp)
     require({exports.NAME.fullmatch(f.name)[1].lower() for f in staged}
             == (names if mode == "kitVisual" else set())
@@ -115,9 +122,12 @@ def trial(root, folder, mode, scope, device, data, original, sample):
                               "ambiguous or obstructed", "missing registered Save reference",
                               "contradictory visual and accessibility evidence", "missing or extra frame",
                               "missing local trace", "staged input changed", "unexpected local image",
-                              "local output not bound to an intentional save"):
+                              "local output not bound to an intentional save", "unexpected pre-presentation evidence",
+                              "missing launch observation", "unexpected readiness stage", "incorrect readiness decision",
+                              "stale readiness", "conflicting readiness", "missing or conflicting stop",
+                              "stale reference", "missing calibration", "missing baseline", "stale presenter"):
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "incomplete"
-            print("MK11", mode, stage, reason)
+            print("MK12", mode, stage, reason)
             return None
 
     captured = {}
@@ -126,28 +136,33 @@ def trial(root, folder, mode, scope, device, data, original, sample):
     try:
         status = attempt("runner", lambda: subprocess.run(arguments(root, folder, mode), timeout=420,
                          stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT).returncode)
-        print("MK11", mode, "XCTest exit", status)
+        print("MK12", mode, "XCTest exit", status)
         cases = attempt("xctest", lambda: activities(bundle, mode, status, captured))
-        if cases:
-            print("MK11", evidence.method(mode), "observation method passed")
         rows = attempt("journal", lambda: evidence.journal(mode, captured.get("data")))
-        if rows:
-            attempt("timeline", lambda: evidence.frames(mode, rows, emit=True))
+        normalized = attempt("readiness", lambda: evidence.calibration(mode, rows, emit=True)) if rows else None
+        early = normalized == []
+        if early:
+            failures.append("precalibration")
+            if cases or status == 0:
+                print("MK12", mode, "conflicting XCTest success and early stop")
+        elif normalized:
+            attempt("timeline", lambda: evidence.frames(mode, normalized, emit=True))
     finally:
         # Only the newly created result of this particular session is disposable.
         if bundle.is_dir() and not bundle.is_symlink():
             shutil.rmtree(bundle)
     sessions.require_same(device, data, provider=True)
-    witness = attempt("witness", lambda: local_trace(mode, device, data, sample))
+    witness = attempt("witness", lambda: local_trace(mode, device, data, sample, early=early))
     provider = attempt("provider", lambda: empty(device, data, folder))
     source = exports.fixture() == original and (root / "input.jpg").read_bytes() == sample
-    print("MK11", mode, "unchanged inputs", source, "empty local provider", provider is True)
+    print("MK12", mode, "unchanged inputs", source, "empty local provider", provider is True)
     app, token, tick = witness or (None, None, None)
     reading = None
-    if rows and witness:
+    if normalized and witness:
         reading = attempt("correlation", lambda: evidence.outcome(mode, rows, app, tick))
     require(not failures and status == 0 and cases and rows and reading and provider is True
             and source and rows[0][5:].lower() == token, "incomplete observation")
+    print("MK12", evidence.method(mode), "observation method passed")
     return dict(scope=scope, mode=mode, method=cases, sample=hashlib.sha256(sample).hexdigest(),
                 original=exports.HEIC, providerEmpty=True, rows=rows, app=app, token=token, tick=tick,
                 reading=reading, device=device, directory=sessions.read(folder / "directory.json"))
@@ -170,21 +185,21 @@ def session(root, mode, scope, tools):
         stage = "observe"
         proof = trial(root, folder, mode, scope, device, data, original, sample)
     except BaseException:
-        print("MK11", mode, stage, "failed")
+        print("MK12", mode, stage, "failed")
         raise
     finally:
         try:
             sessions.shutdown(device, data)
             require(sessions.require_same(device, data, cleanup=True) == "Shutdown", "shutdown unconfirmed")
-            print("MK11", mode, "shutdown confirmed")
+            print("MK12", mode, "shutdown confirmed")
         except (Exception, SystemExit):
-            print("MK11", mode, "secondary cleanup failure" if proof is None else "cleanup failure")
+            print("MK12", mode, "secondary cleanup failure" if proof is None else "cleanup failure")
             if proof is not None:
                 raise
     proof["shutdown"] = True
     validate(proof, mode, scope, lab.sample_digest(root))
     sessions.write(folder / "visual.json", proof)
-    print("MK11", mode, "observation only", *proof["reading"])
+    print("MK12", mode, "observation only", *proof["reading"])
 
 
 def report(root, scope, steps):
@@ -199,7 +214,7 @@ def report(root, scope, steps):
         proof = sessions.read(folder / "visual.json")
         validate(proof, mode, scope, digest)
         owner = sessions.read(folder / "owned.json")
-        require(owner["name"] == "PickerLab-CI11-" + mode and owner["id"] == proof["device"]
+        require(owner["name"] == "PickerLab-CI12-" + mode and owner["id"] == proof["device"]
                 and Path(owner["path"]).is_absolute()
                 and proof["directory"] == sessions.read(folder / "directory.json"), "foreign device")
         identities.add(owner["id"].lower())
@@ -207,7 +222,7 @@ def report(root, scope, steps):
         directories.add(tuple(proof["directory"]))
         tokens.add(proof["token"])
     require(len(identities) == len(paths) == len(directories) == len(tokens) == 2, "session reuse")
-    print("MK11 Two independent visual observations. No cancel, save or accessibility acceptance.")
+    print("MK12 Two independent visual observations. No cancel, save or accessibility acceptance.")
 
 
 def main(action):
@@ -232,5 +247,5 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except (Exception, SystemExit):
-        print("MK11 stage incomplete")
+        print("MK12 stage incomplete")
         raise SystemExit(1) from None

@@ -11,34 +11,83 @@ final class VisualTests: XCTestCase {
   @MainActor func testSwiftVisibility() throws { try inspect("swiftVisual") }
   @MainActor func testUIKitVisibility() throws { try inspect("kitVisual") }
 
-  private enum Stop: String, Error { case scope, reference, capture, vision, mapping, timing }
+  private enum Stop: String, Error {
+    case scope, anchors, reference, capture, imageOrientation, vision, mapping, timing
+  }
   private var now: Int { Int(ProcessInfo.processInfo.systemUptime * 1000) }
 
   private func event(_ mode: String, _ text: String) {
-    XCTContext.runActivity(named: "MK11A[\(mode) \(text)]") { _ in }
+    XCTContext.runActivity(named: "MK12A[\(mode) \(text)]") { _ in }
   }
 
   @MainActor
-  private func screen(_ app: XCUIApplication) throws -> CGRect {
-    guard app.state == .runningForeground, app.alerts.count == 0,
-      XCUIDevice.shared.orientation == .portrait
-    else { throw Stop.scope }
-    return app.frame
+  private func screen(_ app: XCUIApplication, _ mode: String, _ site: String,
+                      expected: CGRect? = nil) throws -> CGRect {
+    let launch = site == "launch"
+    let start = now
+    var prior: CGRect?
+    var previousEnd = start
+    for index in 1...(launch ? 10 : 1) {
+      let begin = index == 1 ? start : now
+      if launch && begin - start >= 8_000 {
+        event(mode, "expired \(begin)")
+        throw Stop.scope
+      }
+      guard index == 1 || begin - previousEnd >= 200 else { throw Stop.timing }
+      // Sample independently. Never query a terminated process or try to clear an alert.
+      let first = app.state
+      let alert: Bool? = first == .notRunning ? nil : app.alerts.count != 0
+      let direction: ScopeReading.Direction
+      switch XCUIDevice.shared.orientation {
+      case .portrait: direction = .portrait
+      case .unknown: direction = .unknown
+      case .portraitUpsideDown: direction = .inverted
+      case .landscapeLeft, .landscapeRight: direction = .landscape
+      case .faceUp, .faceDown: direction = .flat
+      @unknown default: direction = .other
+      }
+      let frame = first == .runningForeground ? app.frame : .zero
+      let last = app.state
+      let state: ScopeReading.App
+      if first == .notRunning || last == .notRunning { state = .stopped }
+      else if first != last { state = .changed }
+      else { state = first == .runningForeground ? .foreground : .pending }
+
+      let reading = ScopeReading(app: state, alert: alert, direction: direction,
+                                 frame: frame, expected: prior ?? expected)
+      let end = now
+      let decision = reading.decide(launch: launch, index: index, elapsed: end - start,
+                                    previousClear: prior != nil)
+      if launch || site.hasPrefix("ref") || decision != .ready {
+        event(mode, "scope \(site) \(index) \(begin) \(end) \(reading.record) \(decision.rawValue)")
+      }
+      switch decision {
+      case .reject, .limit, .deadline: throw Stop.scope
+      case .ready: return frame
+      case .wait:
+        previousEnd = end
+        prior = reading.clear ? frame : nil
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+      }
+    }
+    throw Stop.scope
   }
 
   @MainActor
-  private func capture(_ app: XCUIApplication, region: CGRect?) throws
+  private func capture(_ app: XCUIApplication, _ mode: String, _ stage: String,
+                       expected: CGRect, region: CGRect?) throws
     -> (ScreenMap, Literal, Literal, String, Int)
   {
-    let frame = try screen(app)
+    let frame = try screen(app, mode, stage + "Before", expected: expected)
     let before = now
     // All pixels and recognized strings expire with the enclosing autorelease pool.
     let image = XCUIScreen.main.screenshot().image
     let shot = now
-    guard shot - before <= 3000, image.imageOrientation == .up, let cg = image.cgImage,
-      let map = ScreenMap(frame, width: cg.width, height: cg.height, portrait: true),
-      try screen(app) == frame
-    else { throw Stop.capture }
+    guard shot - before <= 3000, let cg = image.cgImage else { throw Stop.capture }
+    guard image.imageOrientation == .up else { throw Stop.imageOrientation }
+    guard let map = ScreenMap(frame, width: cg.width, height: cg.height, portrait: true)
+    else { throw Stop.mapping }
+    _ = try screen(app, mode, stage + "After", expected: frame)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
@@ -75,20 +124,25 @@ final class VisualTests: XCTestCase {
   }
 
   @MainActor
-  private func reference(_ app: XCUIApplication) throws -> (ScreenMap, Bool) {
+  private func reference(_ app: XCUIApplication, _ mode: String, _ initial: CGRect) throws -> (ScreenMap, Bool) {
     let first = app.staticTexts["referenceCancel"]
     let last = app.staticTexts["referenceSave"]
     let mark = app.images["referenceX"]
-    guard first.waitForExistence(timeout: 12), last.exists else { throw Stop.reference }
+    guard first.waitForExistence(timeout: 12), last.exists, first.exists else {
+      _ = try screen(app, mode, "refBefore", expected: initial)
+      throw Stop.anchors
+    }
     let a = first.frame
     let b = last.frame
     let r = mark.exists ? mark.frame : nil
-    let (map, cancel, save, hint, shot) = try capture(app, region: r)
-    guard let c = cancel.box, let s = save.box, map.calibrated(c, s, a, b),
-      try screen(app) == map.screen, first.frame == a, last.frame == b,
-      r == nil || (mark.exists && mark.frame == r),
-      now - shot < 15_000
+    let (map, cancel, save, hint, shot) = try capture(app, mode, "ref", expected: initial, region: r)
+    guard let c = cancel.box, let s = save.box, map.calibrated(c, s, a, b)
     else { throw Stop.reference }
+    _ = try screen(app, mode, "refVerify", expected: map.screen)
+    guard first.exists, last.exists, first.frame == a, last.frame == b,
+      mark.exists == (r != nil), r == nil || mark.frame == r
+    else { throw Stop.anchors }
+    guard now - shot < 15_000 else { throw Stop.timing }
     return (map, hint == "diagonal")
   }
 
@@ -133,20 +187,22 @@ final class VisualTests: XCTestCase {
   }
 
   @MainActor
-  private func sample(_ app: XCUIApplication, map: ScreenMap, icon: Bool, name: String) throws
+  private func sample(_ app: XCUIApplication, _ mode: String, map: ScreenMap, icon: Bool, name: String) throws
     -> (FrameReading, Int)
   {
     let exit = control(app, saving: false)
     let writer = control(app, saving: true)
     let filename = field(app, name)
-    let (actual, cancel, save, hint, shot) = try capture(app, region: exit.frame)
+    let (actual, cancel, save, hint, shot) = try capture(
+      app, mode, "sample", expected: map.screen, region: exit.frame)
     let keyboard = app.keyboards.firstMatch
     var blockers = [CGRect]()
     if keyboard.exists { blockers.append(keyboard.frame) }
     let open = app.buttons["open"]
     let discard = app.buttons["discard"]
     let occupied = (open.exists && open.isHittable) || (discard.exists && discard.isHittable)
-    guard map == actual, try screen(app) == map.screen else { throw Stop.mapping }
+    guard map == actual, try screen(app, mode, "sampleVerify", expected: map.screen) == map.screen
+    else { throw Stop.mapping }
     return (
       FrameReading(
         cancel: cancel, save: save, exit: exit, writer: writer, field: filename,
@@ -170,12 +226,13 @@ final class VisualTests: XCTestCase {
     continueAfterFailure = false
     let token = UUID().uuidString
     // The random test-only correlation key stays inside the ephemeral result bundle.
-    XCTContext.runActivity(named: "MK11A[\(mode) open \(token)]") { _ in event(mode, "schema") }
+    XCTContext.runActivity(named: "MK12A[\(mode) open \(token)]") { _ in event(mode, "schema") }
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     app.launchEnvironment = ["LAB_MODE": mode, "LAB_ID_1": token]
     app.launch()
-    let (map, icon) = try autoreleasepool { try reference(app) }
+    let initial = try screen(app, mode, "launch")
+    let (map, icon) = try autoreleasepool { try reference(app, mode, initial) }
     event(mode, "calibrated \(icon ? 1 : 0)")
     let proceed = app.buttons["referenceDone"]
     guard proceed.exists, proceed.isEnabled, proceed.isHittable else { throw Stop.reference }
@@ -184,10 +241,12 @@ final class VisualTests: XCTestCase {
     guard presenter.waitForExistence(timeout: 8), presenter.isEnabled, presenter.isHittable,
       !app.staticTexts["referenceCancel"].exists, !app.staticTexts["referenceSave"].exists,
       !app.images["referenceX"].exists, app.textFields.count == 0,
-      try screen(app) == map.screen
+      try screen(app, mode, "baselineReady", expected: map.screen) == map.screen
     else { throw Stop.scope }
     // Negative visual control after removing the reference panel.
-    let blank = try autoreleasepool { try capture(app, region: nil) }
+    let blank = try autoreleasepool {
+      try capture(app, mode, "baseline", expected: map.screen, region: nil)
+    }
     guard blank.0 == map, blank.1.state == "none", presenter.isHittable else {
       throw Stop.reference
     }
@@ -199,7 +258,9 @@ final class VisualTests: XCTestCase {
     _ = app.buttons["Save"].waitForExistence(timeout: 12)
     // Preserve an independent text-only observation before live control queries.
     // It never counts toward the two corroborated samples.
-    let pilot = try autoreleasepool { try capture(app, region: nil) }
+    let pilot = try autoreleasepool {
+      try capture(app, mode, "survey", expected: map.screen, region: nil)
+    }
     guard pilot.0 == map else { throw Stop.mapping }
     event(mode, "survey \(pilot.4) \(pilot.1.state) \(pilot.2.state)")
     var previous: FrameReading?
@@ -207,7 +268,7 @@ final class VisualTests: XCTestCase {
     while now - start < 60_000 && count < 8 {
       let begin = now
       let (current, shot) = try autoreleasepool {
-        try sample(app, map: map, icon: icon, name: "MediaKit-" + token)
+        try sample(app, mode, map: map, icon: icon, name: "MediaKit-" + token)
       }
       let end = now
       let same = current.agrees(with: previous)
@@ -222,7 +283,8 @@ final class VisualTests: XCTestCase {
       previous = current
       RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
     }
-    guard count >= 2, try screen(app) == map.screen else { throw Stop.scope }
+    guard count >= 2, try screen(app, mode, "finish", expected: map.screen) == map.screen
+    else { throw Stop.scope }
     event(mode, "end \(count)")
     // The picker stays open. No hit, dismissal, retention or accessibility credit.
   }

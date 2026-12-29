@@ -1,4 +1,4 @@
-"""CI11 is observation only. No branch of this reader can produce an interaction receipt."""
+"""CI12 is observation only. No branch of this reader can produce an interaction receipt."""
 import json
 import re
 
@@ -26,16 +26,16 @@ def method(mode):
 def journal(mode, data):
     nodes = comparison.native_activities(data, method(mode))
     raw = json.dumps(data)
-    require("MK11D[" not in raw and not re.search(r"MK(?:7|9|10)[AD]\[", raw), "foreign journal")
+    require("MK12D[" not in raw and not re.search(r"MK(?:7|9|10|11)[AD]\[", raw), "foreign journal")
     rows = []
-    prefix = "MK11A[" + mode + " "
+    prefix = "MK12A[" + mode + " "
 
     def visit(items, parent=None):
         for item in items:
             title = item.get("title")
             event = None
-            if type(title) is str and "MK11A[" in title:
-                require(len(rows) < 15 and title.startswith(prefix) and title.endswith("]")
+            if type(title) is str and "MK12A[" in title:
+                require(len(rows) < 29 and title.startswith(prefix) and title.endswith("]")
                         and len(title) <= 260 and title.isascii(), "invalid activity")
                 event = title[len(prefix):-1]
                 require((parent is None and event != "schema")
@@ -45,13 +45,120 @@ def journal(mode, data):
             visit(item.get("childActivities", []), event)
 
     visit(nodes)
-    require(len(rows) == raw.count("MK11A[") and len(rows) >= 2
+    require(len(rows) == raw.count("MK12A[") and len(rows) >= 2
             and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
             and rows[1] == "schema", "unattributed or missing activity")
-    print("MK11", mode, "native nested calibration", len(rows))
-    if rows[-1] in ("stop scope", "stop reference", "stop capture", "stop mapping", "stop vision", "stop timing"):
-        print("MK11", mode, rows[-1])
+    print("MK12", mode, "native nested journal", len(rows))
+    if rows[-1] in ("stop scope", "stop reference", "stop anchors", "stop capture",
+                    "stop imageOrientation", "stop mapping", "stop vision", "stop timing"):
+        print("MK12", mode, rows[-1])
     return rows
+
+
+# A successful CI11 frame trace is insufficient. The native prelude must precede it.
+REFERENCE = ("refBefore", "refAfter", "refVerify")
+SCOPE = re.compile(
+    r"scope (launch|refBefore|refAfter|refVerify|baselineReady|baselineBefore|baselineAfter|"
+    r"surveyBefore|surveyAfter|sampleBefore|sampleAfter|sampleVerify|finish) ([1-9]|10) ("
+    + CLOCK + ") (" + CLOCK + r") (foreground|pending|stopped|changed) (clear|alert|unchecked) "
+    r"(portrait|unknown|inverted|landscape|flat|other) (valid|changed|invalid|unavailable) "
+    r"(ready|wait|reject|deadline|limit)", re.ASCII)
+
+
+def probe(row, site, index, origin, last, previous):
+    match = SCOPE.fullmatch(row)
+    require(match and match[1] == site and int(match[2]) == index, "unexpected readiness stage")
+    begin, end = int(match[3]), int(match[4])
+    app, alert, direction, geometry, decision = match.group(5, 6, 7, 8, 9)
+    launch = site == "launch"
+    require(last <= begin <= end and (not launch or begin - origin < 8000)
+            and (index == 1 or begin - last >= 200), "stale readiness")
+    require((app == "foreground") == (geometry != "unavailable")
+            and (alert != "unchecked" or app == "stopped")
+            and (geometry != "changed" or not launch or previous), "conflicting readiness")
+    clear = (app, alert, direction, geometry) == ("foreground", "clear", "portrait", "valid")
+    if (alert != "clear" or app == "stopped" or direction not in ("portrait", "unknown")
+            or geometry in ("changed", "invalid") or (not launch and not clear)):
+        expected = "reject"
+    elif launch and end - origin >= 8000:
+        expected = "deadline"
+    elif clear and (not launch or previous):
+        expected = "ready"
+    else:
+        expected = "limit" if index == 10 else "wait"
+    require(decision == expected, "incorrect readiness decision")
+    return end, clear, decision
+
+
+def calibration(mode, rows, *, emit=False):
+    """Return the original frame contract only after all new checks. Empty means verified early stop."""
+    require(mode in METHODS and type(rows) is list and 3 <= len(rows) <= 29
+            and all(type(r) is str and r.isascii() for r in rows)
+            and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
+            and rows[1] == "schema", "missing readiness evidence")
+    first = SCOPE.fullmatch(rows[2])
+    require(first, "missing launch observation")
+    origin = int(first[3])
+    last, previous, index, offset = origin, False, 1, 2
+    site = "launch"
+    after = None
+
+    def stopped(reason):
+        if emit:
+            print("MK12", mode, "precalibration", site, reason, "timeline unavailable")
+        return []
+
+    # Only startup may poll. A failed reference check can never be followed by a retry.
+    while offset < len(rows):
+        remaining = rows[offset:]
+        if site == "launch" and index > 1 and remaining == ["stop timing"]:
+            return stopped("timing")
+        if site == "launch" and index > 1 and len(remaining) == 2 and remaining[1] == "stop scope":
+            expired = re.fullmatch("expired (" + CLOCK + ")", remaining[0], re.ASCII)
+            if expired:
+                require(int(expired[1]) >= max(last, origin + 8000), "early deadline")
+                return stopped("deadline")
+        last, previous, decision = probe(rows[offset], site, index, origin, last, previous)
+        if emit:
+            print("MK12", mode, rows[offset])
+        offset += 1
+        if decision == "wait":
+            index += 1
+            continue
+        if decision != "ready":
+            require(rows[offset:] == ["stop scope"], "missing or conflicting stop")
+            return stopped(decision)
+        if site == "launch":
+            site, index = REFERENCE[0], 1
+            continue
+        # A stop can occur between guards. Only attribute it at a reachable point.
+        reasons = {"refBefore": ("anchors", "capture", "imageOrientation", "mapping"),
+                   "refAfter": ("vision", "mapping", "capture", "reference"),
+                   "refVerify": ("anchors", "timing")}
+        if len(rows) == offset + 1 and rows[offset] in {"stop " + item for item in reasons[site]}:
+            return stopped(rows[offset])
+        if site == "refAfter":
+            after = int(SCOPE.fullmatch(rows[offset - 1])[3])
+        if site == "refVerify":
+            require(after is not None and last - after < 15000, "stale reference")
+            break
+        site = REFERENCE[REFERENCE.index(site) + 1]
+
+    body = rows[offset:]
+    require(body and body[0] in ("calibrated 0", "calibrated 1"), "missing calibration")
+    if emit:
+        print("MK12", mode, "reference verified", body[0])
+    if len(body) >= 2 and body[-1] == "stop scope":
+        failed = SCOPE.fullmatch(body[-2])
+        if failed and failed[1] not in ("launch", *REFERENCE):
+            require(probe(body[-2], failed[1], 1, origin, last, False)[2] == "reject",
+                    "conflicting readiness")
+            if emit:
+                print("MK12", mode, "after calibration", body[-2])
+    require(len(body) >= 3 and body[1] == "baseline", "missing baseline")
+    present = re.fullmatch("present (" + CLOCK + ")", body[2], re.ASCII)
+    require(present and int(present[1]) >= last, "stale presenter")
+    return rows[:2] + body
 
 
 def frames(mode, rows, *, emit=False):
@@ -68,7 +175,7 @@ def frames(mode, rows, *, emit=False):
     require(survey and start <= int(survey[1]) < start + 60000, "missing independent survey")
     last = int(survey[1])
     if emit:
-        print("MK11", mode, "unpaired text survey", *survey.groups())
+        print("MK12", mode, "unpaired text survey", *survey.groups())
     samples = []
     for row in rows[6:]:
         if row.startswith("end "):
@@ -86,7 +193,7 @@ def frames(mode, rows, *, emit=False):
                     "contradictory visual and accessibility evidence")
         require((code[8] == "uncalibrated") == (rows[2] == "calibrated 0"), "unverified symbol")
         if emit:
-            print("MK11", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
+            print("MK12", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
         require(start <= last <= begin <= shot <= end < start + 60000
                 and (not samples or samples[-1][1] < shot), "stale or reversed clock")
         samples.append((begin, shot, end, code.groups(), same))
@@ -97,6 +204,8 @@ def frames(mode, rows, *, emit=False):
 
 
 def outcome(mode, rows, app, tick):
+    rows = calibration(mode, rows)
+    require(rows, "precalibration failure")
     start, samples = frames(mode, rows)
     timeline = ["request"] + (["bound"] if mode == "swiftVisual" else []) + ["settled"]
     require(type(app) is list and all(type(i) is list and len(i) == 3 and type(i[0]) is int
