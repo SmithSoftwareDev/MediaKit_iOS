@@ -124,6 +124,7 @@ def trial(root, folder, mode, scope, device, data, original, sample):
                               "missing local trace", "staged input changed", "unexpected local image",
                               "local output not bound to an intentional save", "unexpected pre-presentation evidence",
                               "missing launch observation", "unexpected readiness stage", "incorrect readiness decision",
+                              "invalid startup expiry", "missing or late handoff",
                               "stale readiness", "conflicting readiness", "missing or conflicting stop",
                               "stale reference", "missing calibration", "missing baseline", "stale presenter"):
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "incomplete"

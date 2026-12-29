@@ -21,24 +21,42 @@ final class VisualTests: XCTestCase {
   }
 
   @MainActor
+  @discardableResult
+  private func checkpoint(_ window: StartupWindow?, _ mode: String, _ phase: String) throws -> Int {
+    let stamp = now
+    if let window, !window.admit(stamp, finish: phase == "handoff") {
+      event(mode, "expired \(phase) \(window.origin) \(stamp)")
+      throw Stop.scope
+    }
+    return stamp
+  }
+
+  @MainActor
   private func screen(_ app: XCUIApplication, _ mode: String, _ site: String,
-                      expected: CGRect? = nil) throws -> CGRect {
+                      expected: CGRect? = nil, window: StartupWindow? = nil) throws -> CGRect {
     let launch = site == "launch"
-    let start = now
+    guard launch == (window != nil) else { throw Stop.scope }
+    let start = window?.origin ?? now
     var prior: CGRect?
     var previousEnd = start
     for index in 1...(launch ? 10 : 1) {
-      let begin = index == 1 ? start : now
-      if launch && begin - start >= 8_000 {
-        event(mode, "expired \(begin)")
-        throw Stop.scope
-      }
+      let sampled = try checkpoint(window, mode, "poll")
+      let begin = index == 1 ? start : sampled
       guard index == 1 || begin - previousEnd >= 200 else { throw Stop.timing }
       // Sample independently. Never query a terminated process or try to clear an alert.
       let first = app.state
-      let alert: Bool? = first == .notRunning ? nil : app.alerts.count != 0
+      try checkpoint(window, mode, "first")
+      var alert: Bool?
+      if first != .notRunning {
+        let alerts = app.alerts
+        try checkpoint(window, mode, "alerts")
+        alert = alerts.count != 0
+        try checkpoint(window, mode, "count")
+      }
       let direction: ScopeReading.Direction
-      switch XCUIDevice.shared.orientation {
+      let device = XCUIDevice.shared
+      try checkpoint(window, mode, "device")
+      switch device.orientation {
       case .portrait: direction = .portrait
       case .unknown: direction = .unknown
       case .portraitUpsideDown: direction = .inverted
@@ -46,7 +64,9 @@ final class VisualTests: XCTestCase {
       case .faceUp, .faceDown: direction = .flat
       @unknown default: direction = .other
       }
+      try checkpoint(window, mode, "orientation")
       let frame = first == .runningForeground ? app.frame : .zero
+      try checkpoint(window, mode, "frame")
       let last = app.state
       let state: ScopeReading.App
       if first == .notRunning || last == .notRunning { state = .stopped }
@@ -55,7 +75,7 @@ final class VisualTests: XCTestCase {
 
       let reading = ScopeReading(app: state, alert: alert, direction: direction,
                                  frame: frame, expected: prior ?? expected)
-      let end = now
+      let end = try checkpoint(window, mode, "last")
       let decision = reading.decide(launch: launch, index: index, elapsed: end - start,
                                     previousClear: prior != nil)
       if launch || site.hasPrefix("ref") || decision != .ready {
@@ -63,11 +83,16 @@ final class VisualTests: XCTestCase {
       }
       switch decision {
       case .reject, .limit, .deadline: throw Stop.scope
-      case .ready: return frame
+      case .ready:
+        try checkpoint(window, mode, "activity")
+        return frame
       case .wait:
+        let recorded = try checkpoint(window, mode, "activity")
         previousEnd = end
         prior = reading.clear ? frame : nil
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+        let remaining = StartupWindow.milliseconds - (recorded - start)
+        let pause = Double(min(250, remaining)) / 1000
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: pause))
       }
     }
     throw Stop.scope
@@ -124,11 +149,17 @@ final class VisualTests: XCTestCase {
   }
 
   @MainActor
-  private func reference(_ app: XCUIApplication, _ mode: String, _ initial: CGRect) throws -> (ScreenMap, Bool) {
+  private func reference(_ app: XCUIApplication, _ mode: String, _ initial: CGRect,
+                         _ window: StartupWindow) throws -> (ScreenMap, Bool) {
+    // The first reference lookup is a separate calibration operation. Stamp the
+    // handoff after the complete launch loop, including its last activity write.
+    let entered = try checkpoint(window, mode, "handoff")
     let first = app.staticTexts["referenceCancel"]
     let last = app.staticTexts["referenceSave"]
     let mark = app.images["referenceX"]
-    guard first.waitForExistence(timeout: 12), last.exists, first.exists else {
+    let appeared = first.waitForExistence(timeout: 12)
+    event(mode, "handoff \(entered)")
+    guard appeared, last.exists, first.exists else {
       _ = try screen(app, mode, "refBefore", expected: initial)
       throw Stop.anchors
     }
@@ -231,8 +262,9 @@ final class VisualTests: XCTestCase {
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     app.launchEnvironment = ["LAB_MODE": mode, "LAB_ID_1": token]
     app.launch()
-    let initial = try screen(app, mode, "launch")
-    let (map, icon) = try autoreleasepool { try reference(app, mode, initial) }
+    let window = StartupWindow(origin: now)
+    let initial = try screen(app, mode, "launch", window: window)
+    let (map, icon) = try autoreleasepool { try reference(app, mode, initial, window) }
     event(mode, "calibrated \(icon ? 1 : 0)")
     let proceed = app.buttons["referenceDone"]
     guard proceed.exists, proceed.isEnabled, proceed.isHittable else { throw Stop.reference }

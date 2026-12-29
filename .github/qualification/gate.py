@@ -36,13 +36,15 @@ def context():
     require(e["APP_COMMIT"] == APP == git("rev-parse", "HEAD")
             and e["APP_TREE"] == TREE == git("rev-parse", "HEAD^{tree}"), "source mismatch")
     require(git("rev-parse", "FETCH_HEAD") == e["GITHUB_SHA"]
-            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
-            and git("rev-parse", "FETCH_HEAD^^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD^") == "363f311ea24015ece28187986df470118a5d22c7"
-            and git("rev-parse", "FETCH_HEAD^^^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD^^") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
-            and git("rev-parse", "FETCH_HEAD^^^^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD^^^") == APP, "CI parent mismatch")
+            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "b165ae7b378f178cbe98c16da12dcc09ae928377"
+            and git("rev-parse", "FETCH_HEAD^^{tree}") == "3c4068ed483d59c432e99aaf99614f1d2c097c3e"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD^") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
+            and git("rev-parse", "FETCH_HEAD^^^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD^^") == "363f311ea24015ece28187986df470118a5d22c7"
+            and git("rev-parse", "FETCH_HEAD^^^^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD^^^") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
+            and git("rev-parse", "FETCH_HEAD^^^^^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD^^^^") == APP, "CI parent mismatch")
     require(e["GITHUB_RUN_ATTEMPT"] == "1" and e["GITHUB_RUN_ID"].isdigit(), "unsupported attempt")
     require(not git("status", "--porcelain", "--untracked-files=no"), "tracked source changed")
     check_inventory()

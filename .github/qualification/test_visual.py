@@ -33,6 +33,7 @@ def with_scope(data):
     return data[:2] + [
         "scope launch 1 10 20 " + ok + "wait",
         "scope launch 2 270 280 " + ok + "ready",
+        "handoff 290",
         "scope refBefore 1 300 310 " + ok + "ready",
         "scope refAfter 1 420 430 " + ok + "ready",
         "scope refVerify 1 700 710 " + ok + "ready",

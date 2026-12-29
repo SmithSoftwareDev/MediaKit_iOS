@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 
 // Geometry is used only for comparing observations. This module produces no action point.
@@ -207,5 +208,44 @@ struct ScopeReading {
     if elapsed >= 8_000 { return .deadline }
     if clear && previousClear { return .ready }
     return index < 10 ? .wait : .limit
+  }
+}
+
+// Only this latch crosses queues. Its sole mutable field is protected by the lock.
+// XCTest getters cannot be preempted. Expiry revokes permission to continue even
+// while the main actor is blocked. The watchdog never calls XCTest or touches UI.
+final class StartupWindow: @unchecked Sendable {
+  static let milliseconds = 8_000
+  let origin: Int
+  private let cutoff: DispatchTime
+  private let lock = NSLock()
+  private var closed = false
+
+  init(origin: Int) {
+    self.origin = origin
+    cutoff = DispatchTime.now() + .milliseconds(Self.milliseconds)
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: cutoff) { [weak self] in
+      self?.expire()
+    }
+  }
+
+  private func expire() {
+    lock.lock()
+    closed = true
+    lock.unlock()
+  }
+
+  // Check the clocks under the lock too. A delayed watchdog can never extend the window.
+  func admit(_ stamp: Int, finish: Bool = false) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !closed, stamp >= origin, stamp - origin < Self.milliseconds,
+      DispatchTime.now() < cutoff
+    else {
+      closed = true
+      return false
+    }
+    if finish { closed = true }
+    return true
   }
 }

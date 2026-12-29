@@ -35,7 +35,7 @@ def journal(mode, data):
             title = item.get("title")
             event = None
             if type(title) is str and "MK12A[" in title:
-                require(len(rows) < 29 and title.startswith(prefix) and title.endswith("]")
+                require(len(rows) < 30 and title.startswith(prefix) and title.endswith("]")
                         and len(title) <= 260 and title.isascii(), "invalid activity")
                 event = title[len(prefix):-1]
                 require((parent is None and event != "schema")
@@ -65,6 +65,10 @@ SCOPE = re.compile(
     r"(ready|wait|reject|deadline|limit)", re.ASCII)
 
 
+EXPIRY = re.compile(r"expired (poll|first|alerts|count|device|orientation|frame|last|activity|handoff) ("
+                    + CLOCK + ") (" + CLOCK + ")", re.ASCII)
+
+
 def probe(row, site, index, origin, last, previous):
     match = SCOPE.fullmatch(row)
     require(match and match[1] == site and int(match[2]) == index, "unexpected readiness stage")
@@ -92,14 +96,10 @@ def probe(row, site, index, origin, last, previous):
 
 def calibration(mode, rows, *, emit=False):
     """Return the original frame contract only after all new checks. Empty means verified early stop."""
-    require(mode in METHODS and type(rows) is list and 3 <= len(rows) <= 29
+    require(mode in METHODS and type(rows) is list and 3 <= len(rows) <= 30
             and all(type(r) is str and r.isascii() for r in rows)
             and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
             and rows[1] == "schema", "missing readiness evidence")
-    first = SCOPE.fullmatch(rows[2])
-    require(first, "missing launch observation")
-    origin = int(first[3])
-    last, previous, index, offset = origin, False, 1, 2
     site = "launch"
     after = None
 
@@ -108,15 +108,33 @@ def calibration(mode, rows, *, emit=False):
             print("MK12", mode, "precalibration", site, reason, "timeline unavailable")
         return []
 
+    # Only a timed-out launch can use this terminal form. It never grants readiness.
+    def expired(offset, origin=None, last=0, ready=False):
+        if len(rows) != offset + 2 or rows[-1] != "stop scope":
+            return False
+        item = EXPIRY.fullmatch(rows[offset])
+        if not item:
+            return False
+        phase, start, end = item[1], int(item[2]), int(item[3])
+        require((origin is None or start == origin) and end >= max(last, start + 8000)
+                and (phase in ("activity", "handoff") if ready else phase != "handoff")
+                and (offset > 2 or phase != "activity"), "invalid startup expiry")
+        if emit:
+            print("MK12", mode, "deadline", phase, "elapsed", end - start)
+        return True
+
+    if expired(2):
+        return stopped("deadline")
+    first = SCOPE.fullmatch(rows[2])
+    require(first, "missing launch observation")
+    origin = int(first[3])
+    last, previous, index, offset = origin, False, 1, 2
     # Only startup may poll. A failed reference check can never be followed by a retry.
     while offset < len(rows):
-        remaining = rows[offset:]
-        if site == "launch" and index > 1 and remaining == ["stop timing"]:
-            return stopped("timing")
-        if site == "launch" and index > 1 and len(remaining) == 2 and remaining[1] == "stop scope":
-            expired = re.fullmatch("expired (" + CLOCK + ")", remaining[0], re.ASCII)
-            if expired:
-                require(int(expired[1]) >= max(last, origin + 8000), "early deadline")
+        if site == "launch" and index > 1:
+            if rows[offset:] == ["stop timing"]:
+                return stopped("timing")
+            if expired(offset, origin, last):
                 return stopped("deadline")
         last, previous, decision = probe(rows[offset], site, index, origin, last, previous)
         if emit:
@@ -129,6 +147,15 @@ def calibration(mode, rows, *, emit=False):
             require(rows[offset:] == ["stop scope"], "missing or conflicting stop")
             return stopped(decision)
         if site == "launch":
+            if expired(offset, origin, last, ready=True):
+                return stopped("deadline")
+            # A timely second sample alone cannot attest to a timely transition.
+            handoff = re.fullmatch("handoff (" + CLOCK + ")", rows[offset], re.ASCII) if offset < len(rows) else None
+            require(handoff and last <= int(handoff[1]) < origin + 8000, "missing or late handoff")
+            last = int(handoff[1])
+            if emit:
+                print("MK12", mode, "handoff elapsed", last - origin)
+            offset += 1
             site, index = REFERENCE[0], 1
             continue
         # A stop can occur between guards. Only attribute it at a reachable point.

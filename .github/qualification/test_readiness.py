@@ -34,11 +34,11 @@ class Readiness(unittest.TestCase):
         self.assertIn("precalibration " + site + " ", stream.getvalue())
         self.assertIn("timeline unavailable", stream.getvalue())
         self.reject(data)
-        self.reject(data + FULL[7:])
+        self.reject(data + FULL[8:])
         return stream.getvalue()
 
     def test_all_reference_sites_each_predicate_and_combined_failures(self):
-        for i, site in enumerate(ev.REFERENCE, 4):
+        for i, site in enumerate(ev.REFERENCE, 5):
             for failure in ("pending clear portrait unavailable", "foreground alert portrait valid",
                             UNKNOWN, "foreground clear landscape valid", "foreground clear portrait changed",
                             "foreground clear portrait invalid", "changed alert unknown unavailable",
@@ -51,14 +51,14 @@ class Readiness(unittest.TestCase):
     def test_startup_transitions_require_two_new_clear_observations(self):
         for pending in ("pending clear portrait unavailable", "changed clear portrait unavailable", UNKNOWN):
             pre = [probe(1, pending, "wait"), probe(2, CLEAR, "wait"), probe(3, CLEAR, "ready")]
-            rest = [row.replace("300 310", "600 610").replace("420 430", "620 630") for row in FULL[4:]]
+            rest = [row.replace("handoff 290", "handoff 550").replace("300 310", "600 610").replace("420 430", "620 630") for row in FULL[4:]]
             good = FULL[:2]+pre+rest
             self.assertEqual(ev.outcome(MODE, good, t.trace(), t.CLOCK)[0], "symbolHint")
             self.reject(FULL[:2]+[pre[0], probe(2, CLEAR, "ready")]+rest)
             self.reject(FULL[:2]+[probe(1, CLEAR, "wait"), probe(2, pending, "wait"), pre[-1]]+rest)
 
     def test_only_startup_may_recover(self):
-        for i in range(4, 7):
+        for i in range(5, 8):
             row = FULL[i].replace(CLEAR+" ready", UNKNOWN+" wait")
             self.reject(FULL[:i]+[row]+FULL[i:])
 
@@ -78,8 +78,8 @@ class Readiness(unittest.TestCase):
     def test_deadline_in_query_and_between_polls(self):
         data = FULL[:3]+["scope launch 2 400 8010 "+CLEAR+" deadline", "stop scope"]
         self.stopped(data, "launch")
-        self.stopped(FULL[:3]+["expired 8010", "stop scope"], "launch")
-        self.reject(FULL[:3]+["expired 8009", "stop scope"])
+        self.stopped(FULL[:3]+["expired poll 10 8010", "stop scope"], "launch")
+        self.reject(FULL[:3]+["expired poll 10 8009", "stop scope"])
         self.reject(FULL[:3]+["scope launch 2 400 8010 "+CLEAR+" ready"]+FULL[4:])
         self.reject(FULL[:3]+["scope launch 2 8010 8020 "+CLEAR+" deadline", "stop scope"])
 
@@ -90,22 +90,22 @@ class Readiness(unittest.TestCase):
 
     def test_forged_scope_or_reference_clock(self):
         for i, old, bad in [(2, "10 20", "20 10"), (3, "270 280", "219 280"),
-                            (4, "300 310", "279 310"), (5, "420 430", "420 15419"),
-                            (6, "700 710", "700 15420"), (6, "700 710", "700 1001")]:
+                            (5, "300 310", "279 310"), (6, "420 430", "420 15419"),
+                            (7, "700 710", "700 15420"), (7, "700 710", "700 1001")]:
             self.reject(FULL[:i]+[FULL[i].replace(old, bad)]+FULL[i+1:])
         self.reject(FULL[:2]+[probe(1, "foreground unchecked portrait valid", "wait")]+FULL[3:])
         self.reject(FULL[:2]+[probe(1, "pending clear portrait valid", "wait")]+FULL[3:])
 
     def test_anchor_capture_and_orientation_stops_are_not_success(self):
-        for i, reasons in [(4, ("anchors", "capture", "imageOrientation", "mapping")),
-                           (5, ("vision", "reference", "mapping")), (6, ("timing", "anchors"))]:
+        for i, reasons in [(5, ("anchors", "capture", "imageOrientation", "mapping")),
+                           (6, ("vision", "reference", "mapping")), (7, ("timing", "anchors"))]:
             for reason in reasons:
-                self.stopped(FULL[:i+1]+["stop "+reason], ev.REFERENCE[i-4])
-        self.reject(FULL[:5]+["stop vision"])
-        self.reject(FULL[:7]+["stop imageOrientation"])
+                self.stopped(FULL[:i+1]+["stop "+reason], ev.REFERENCE[i-5])
+        self.reject(FULL[:6]+["stop vision"])
+        self.reject(FULL[:8]+["stop imageOrientation"])
 
     def test_missing_duplicated_or_reordered_prelude(self):
-        for i in range(2, 7):
+        for i in range(2, 8):
             self.reject(FULL[:i]+FULL[i+1:])
             self.reject(FULL[:i]+[FULL[i]]+FULL[i:])
             self.reject(FULL[:i]+[FULL[i+1], FULL[i]]+FULL[i+2:])
@@ -127,11 +127,51 @@ class Readiness(unittest.TestCase):
 
     def test_only_allowlisted_labels_emitted(self):
         out = io.StringIO()
-        for i in range(2, 7):
+        for i in range(2, 8):
             with contextlib.redirect_stdout(out), self.assertRaises(Invalid):
                 ev.calibration(MODE, FULL[:i]+[FULL[i]+" PRIVATE_SENTINEL"]+FULL[i+1:], emit=True)
         self.assertNotIn("PRIVATE_SENTINEL", out.getvalue())
         self.assertNotIn(t.KEYS[0], out.getvalue())
+
+    def test_handoff_is_required_once_and_between_sample_and_reference(self):
+        self.reject(FULL[:4]+FULL[5:])
+        for marker in ("handoff 279", "handoff 301", "handoff 8010", "handoff -1", "handoff 290 extra"):
+            self.reject(FULL[:4]+[marker]+FULL[5:])
+        self.reject(FULL[:4]+[FULL[4]]+FULL[4:])
+        self.reject(FULL[:4]+[FULL[5], FULL[4]]+FULL[6:])
+
+    def test_activity_and_handoff_delay_cannot_earn_a_pass(self):
+        # Last sample was timely. The measurement must include its activity write and return.
+        lead = FULL[:3]+["scope launch 2 260 7960 "+CLEAR+" ready"]
+        tail = ["scope "+site+" 1 "+str(8300+20*i)+" "+str(8310+20*i)+" "+CLEAR+" ready"
+                for i, site in enumerate(ev.REFERENCE)]
+        tail += ["calibrated 1", "baseline", "present 9000", "survey 10500 none literal",
+                 "frame 1 10600 10800 10900 0 "+t.CODE, "frame 2 11500 11800 11900 1 "+t.CODE, "end 2"]
+        app = [[seq, stamp+8000, key] for seq, stamp, key in t.trace()]
+        tick = [10300, 13000, 180, 18]
+        self.assertEqual(ev.outcome(MODE, lead+["handoff 8009"]+tail, app, tick)[0], "symbolHint")
+        for extra in ([], ["handoff 8010"], ["handoff 8210"], ["expired activity 10 8210", "stop scope"]):
+            with self.assertRaises(Invalid):
+                ev.outcome(MODE, lead+extra+tail, app, tick)
+
+    def test_expiry_is_terminal_even_during_first_query(self):
+        for stage in ("poll", "first", "alerts", "count", "device", "orientation", "frame", "last"):
+            failure = ["expired "+stage+" 10 8110", "stop scope"]
+            self.stopped(FULL[:2]+failure, "launch")
+            self.stopped(FULL[:3]+failure, "launch")
+            self.reject(FULL[:4]+failure)
+        for stage in ("activity", "handoff"):
+            self.stopped(FULL[:4]+["expired "+stage+" 10 8210", "stop scope"], "launch")
+        self.stopped(FULL[:3]+["expired activity 10 8020", "stop scope"], "launch")
+
+    def test_conflicting_or_unattributed_expiry(self):
+        for bad in ("expired count 0 8210", "expired alerts 10 8009", "expired handoff 10 8210",
+                    "expired other 10 8210", "expired poll 10 8210 extra"):
+            with self.assertRaises(Invalid):
+                ev.calibration(MODE, FULL[:3]+[bad, "stop scope"])
+        self.reject(FULL[:3]+["expired count 10 8010"]+FULL[3:])
+        self.reject(FULL[:4]+["expired handoff 10 8010"]+FULL[4:])
+
 
     def test_no_trace_before_presentation_and_contradictory_trace(self):
         with tempfile.TemporaryDirectory() as td:
