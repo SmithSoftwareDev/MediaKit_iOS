@@ -93,6 +93,7 @@ def pull():
     cases["comparison"] = [m.replace("route=button", "route=pull").replace("hit=11", "hit=01")
                            for m in cases["comparison"]]
     cases["comparison"][6] += " pulse=1420"
+    cases["comparison"][7] += " scan=1505 sent=1510 live=4 bar=1"
     item["journal"][METHOD] = [r.replace("10 cancel 111", "01 cancel 011").replace("tapped", "pulled")
                                for r in item["journal"][METHOD]]
     item["cancellation"]["pulse"] = 1420
@@ -124,6 +125,45 @@ class Dismissal(unittest.TestCase):
                 marks[marker:marker+1] = [marks[marker]] * count
                 with self.assertRaises(Invalid):
                     self.check(item)
+
+    def test_live_exclusion_receipt_required_only_for_pulls(self):
+        for suffix in ("", " scan=1505 sent=1510 live=4", " scan=1505 sent=1510 live=4 bar=1 bar=1",
+                       " scan=1505 sent=1510 live=3 bar=1", " scan=1505 sent=1510 live=257 bar=1",
+                       " scan=1505 sent=1510 live=4 bar=4", " scan=1505 sent=1510 live=90 bar=65",
+                       " scan=1499 sent=1510 live=4 bar=1", " scan=1520 sent=1510 live=4 bar=1",
+                       " scan=1505 sent=1601 live=4 bar=1"):
+            item = pull()
+            item["cases"]["comparison"][7] = "MKDone v=7 ms=1600" + suffix
+            with self.assertRaises(Invalid):
+                self.check(item)
+        button = record("cancel")
+        button["cases"]["comparison"][7] = pull()["cases"]["comparison"][7]
+        with self.assertRaises(Invalid):
+            self.check(button)
+
+    def test_failed_exclusion_cannot_be_followed_by_an_action(self):
+        item = pull()
+        rows = item["journal"][METHOD]
+        rows[1] = rows[1].replace("noTarget 00 unknown ---", "unsafePath 01 cancel 011")
+        with self.assertRaises(Invalid):
+            self.check(item)
+
+    def test_dispatch_time_binds_host_lifecycle_and_deadlines(self):
+        item = pull()
+        rows = item["cancellation"]["trace"]
+        rows[-1] = rows[-1].replace("1550", "1509")
+        with self.assertRaises(Invalid):
+            self.check(item)
+        for pulse, sent, valid in ((600, 1599, True), (600, 1600, False),
+                                   (1420, 1749, True), (1420, 1750, False)):
+            marks = pull()["cases"]["comparison"]
+            marks[6] = f"MKAct v=7 ms=1500 pulse={pulse}"
+            marks[7] = f"MKDone v=7 ms=1800 scan=1505 sent={sent} live=256 bar=64"
+            if valid:
+                self.assertEqual(comparison.validate(marks, "pull")[1], sent)
+            else:
+                with self.assertRaises(Invalid):
+                    comparison.validate(marks, "pull")
 
     def test_inconsistent_ownership_and_false_semantic_credit(self):
         for old, new in (("hit=01", "hit=11"), ("semantic=cancel", "semantic=close"),

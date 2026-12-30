@@ -13,7 +13,7 @@ OPEN = re.compile("cancel open " + CLOCK)
 END = re.compile("cancel end " + INDEX + " " + CLOCK + r" ([a-zA-Z]+)")
 FAIL = set(("baseline inactive alert presenter unavailable noTarget duplicate conflict noDocument "
             "badField nonButton blockedWrapper blockedButton blockedDocument noSheet noOwner competing "
-            "background geometry changed deadlineBefore deadlineAfter finalMismatch").split())
+            "background geometry changed unsafePath deadlineBefore deadlineAfter finalMismatch").split())
 FINISHED = {"tapped", "pulled"}
 PROGRESS = {"first", "shift", "repeat", "verified"} | FINISHED
 ROW = re.compile(
@@ -88,6 +88,8 @@ def scan(rows, proof):
             require(m.groups()[5:] == ("00", "unknown", "---", "unknown"), "false absence")
         expected = {"repeat": "fresh", "verified": "action"}.get(verdict,
                     "trial" if kind == "trial" else "closed")
+        if verdict == "unsafePath":
+            expected = "closed"
         last, previous = stop, verdict
         reads.append(m)
         counts[verdict] += 1

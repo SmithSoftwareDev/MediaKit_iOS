@@ -17,7 +17,8 @@ READ = re.compile(
 CHOSEN = re.compile(r"MKChosen v=7 i=" + INDEX + r" route=" + ROUTE)
 SELECTED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=selected")
 ACTION = re.compile(r"MKAct v=7 ms=" + MS + r"(?: pulse=" + MS + r")?")
-DONE = re.compile(r"MKDone v=7 ms=" + MS)
+DONE = re.compile(r"MKDone v=7 ms=" + MS + r"(?: scan=" + MS + r" sent=" + MS
+                  + r" live=" + INDEX + r" bar=" + INDEX + r")?")
 RETURNED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=returned ms=" + MS)
 PATTERNS = (BEGIN, READ, READ, READ, CHOSEN, SELECTED, ACTION, DONE, RETURNED)
 SCAN = re.compile(
@@ -56,11 +57,17 @@ def validate(markers, route):
             <= check <= ready <= touch <= completed <= back and touch-opened < 90000,
             "stale, overlapping or late dismissal evidence")
     if route == "pull":
+        # MKAct is intent. Only the post-drag receipt binds the last live
+        # exclusion pass to the call. Use dispatch for lifecycle correlation.
         require((a[5], a[7], a[8], a[9]) == ("navigation", "save", "cancel", "01")
-                and act[2] and touch-1000 <= int(act[2]) <= touch,
-                "missing sheet pulse or mixed interaction")
-    else:
-        require(a[9] == "11" and act[2] is None, "invalid semantic control")
+                and act[2] and done[2], "missing sheet pulse or live exclusion receipt")
+        scan, sent, live, bar = map(int, done.groups()[1:])
+        require(4 <= live <= 256 and 1 <= bar <= 64 and bar < live
+                and int(act[2]) <= touch <= scan <= sent <= completed
+                and sent - int(act[2]) < 1000 and sent - touch < 250 and sent - opened < 90000,
+                "incomplete or stale final path check")
+        return start, sent, back
+    require(a[9] == "11" and act[2] is None and done[2] is None, "invalid semantic control")
     return start, touch, back
 
 
