@@ -5,14 +5,19 @@ from inventory import require
 
 # Order matches CaptureCost.Part. Durations are monotonic wall time, not CPU samples.
 PARTS = "anchors scope screenshot mapping setup vision reduce gray symbol cancel save field blockers".split()
+ANCHORS = {
+    "ref": ("lookup", "exists", "first", "last", "icon", "verify"),
+    "baseline": ("proceed", "continue", "baseline", "ready"),
+    "survey": ("open", "wait"),
+}
 QUERIES = {
-    "anchors": "lookup exists first last icon verify proceed continue baseline ready open wait",
     "cancel": "buttonQuery wrapperQuery buttons wrappers first exists label id enabled hit frame",
     "save": "buttonQuery wrapperQuery buttons wrappers first exists label id enabled hit frame",
     "field": "query count first exists value frame",
     "blockers": "query keyboard frame open discard",
 }
-PEAKS = {part+"."+name for part, names in QUERIES.items() for name in names.split()}
+SAMPLE_PEAKS = {part+"."+name for part, names in QUERIES.items() for name in names.split()}
+IMAGE = ("setup", "vision", "reduce", "gray", "symbol")
 STAGES = ["ref", "baseline", "survey"] + ["sample"+str(i) for i in range(1, 9)]
 LIMIT = len(STAGES) + 1
 REASONS = ("incomplete metrics", "conflicting metrics", "reversed metric clock", "reference expired",
@@ -20,6 +25,47 @@ REASONS = ("incomplete metrics", "conflicting metrics", "reversed metric clock",
            "incomplete observation", "frame expired", "verification expired", "pair interval expired",
            "incomplete continuity", "continuity gap", "continuity delayed", "continuity reversed",
            "conflicting continuity", "continuity coverage", "unexpected lifecycle", "unstable observation")
+
+
+def check_work(stage, spans, calls, name, longest, ok, start, shot, end):
+    """Bound only work whose ordering is fixed by VisualTests. Scope runs on both sides."""
+    anchors = ANCHORS.get(stage)
+    live = sum(spans[part] for part in QUERIES)
+    if anchors:
+        require(not live and calls <= len(anchors) and (not ok or calls == len(anchors)),
+                "conflicting metrics")
+        allowed = {"anchors."+key for key in anchors[:calls]}
+    else:
+        require(not spans["anchors"] and calls <= 33 and (not ok or calls >= 13),
+                "conflicting metrics")
+        allowed = SAMPLE_PEAKS
+    require(live + spans["anchors"] <= calls * longest
+            and all(spans[k] <= len(names.split()) * longest for k, names in QUERIES.items()),
+            "conflicting metrics")
+    if calls:
+        require(name in allowed and longest <= spans[name.split(".")[0]], "conflicting metrics")
+    else:
+        require(not ok and name == "none" and longest == 0, "conflicting metrics")
+
+    # Cancel, Save and filename queries precede capture. Blockers and image work follow it.
+    before = spans["cancel"] + spans["save"] + spans["field"] + spans["screenshot"]
+    after = spans["mapping"] + spans["blockers"] + sum(spans[k] for k in IMAGE)
+    if not shot:
+        require(not ok, "incomplete metrics")
+        require(not after and not spans["screenshot"], "conflicting metrics")
+        return
+    if anchors:
+        # Only the last verify/ready query can be on the far side of the screenshot.
+        split = stage != "survey" and calls == len(anchors)
+        if split and name in ("anchors.verify", "anchors.ready"):
+            before += spans["anchors"] - longest
+            after += longest
+        elif split:
+            before += max(longest, spans["anchors"] - longest)
+            after += max(0, spans["anchors"] - (calls - 1) * longest)
+        else:
+            before += spans["anchors"]
+    require(before <= shot - start and after <= end - shot, "conflicting metrics")
 
 
 def receipt(mode, core, rows, *, emit=False):
@@ -57,19 +103,12 @@ def receipt(mode, core, rows, *, emit=False):
         hint, journal = items[25], int(items[26])
         recorded += journal
         require(ok == int(i < completed) and (ok or i == len(rows)-2), "conflicting metrics")
-        require(last <= start <= end and (start <= shot <= end or (not ok and not shot)),
-                "reversed metric clock")
+        require(last <= start <= end and (not shot or start <= shot <= end), "reversed metric clock")
         last = end
         require(sum(spans.values()) + journal <= end-start and recorded <= total and aligned <= exact and exact+related <= 256 and
                 hint in ("skipped", "noRegion", "invalidRegion", "diagonal", "lowContrast", "other"), "conflicting metrics")
-        if calls:
-            require(calls <= 40 and name in PEAKS and longest <= spans[name.split(".")[0]],
-                    "conflicting metrics")
-        else:
-            require(not ok and name == "none" and longest == 0, "conflicting metrics")
-        require(not ok or (hint != "skipped" and shot > 0 and
-                spans["screenshot"] <= shot-start and sum(spans[p] for p in
-                ("setup", "vision", "reduce", "gray", "symbol")) <= end-shot), "conflicting metrics")
+        check_work(stage, spans, calls, name, longest, ok, start, shot, end)
+        require(not ok or hint != "skipped", "conflicting metrics")
         if hint in ("noRegion", "invalidRegion"):
             require(spans["gray"] == spans["symbol"] == 0, "conflicting metrics")
         if emit:
@@ -80,13 +119,6 @@ def receipt(mode, core, rows, *, emit=False):
         require(spans["screenshot"] <= 3000, "capture expired")
         if not ok:
             continue
-        if i < 3:
-            require(calls == (6, 4, 2)[i] and name.startswith("anchors.")
-                    and not any(spans[p] for p in PARTS[9:]),
-                    "conflicting metrics")
-        else:
-            require(13 <= calls <= 33 and not name.startswith("anchors.") and not spans["anchors"],
-                    "conflicting metrics")
         quality = ("multiple" if exact+related > 1 else "literal" if exact else
                    "uncertain" if related else "none")
         if i == 0:
@@ -96,7 +128,15 @@ def receipt(mode, core, rows, *, emit=False):
             before, after, verify = [next((r.split() for r in core if r.startswith("scope "+key+" ")), [])
                                      for key in ("refBefore", "refAfter", "refVerify")]
             require(all(len(x) == 10 for x in (before, after, verify)) and
-                    int(before[4]) <= shot <= int(after[3]) <= int(verify[4]) <= end, "conflicting metrics")
+                    int(before[4]) <= shot - spans["screenshot"] <= shot <= int(after[3])
+                    and int(after[4]) + sum(spans[k] for k in IMAGE) <= int(verify[3])
+                    and int(verify[4]) <= end, "conflicting metrics")
+            # These three independently stamped scope intervals exclude activity writes.
+            scoped = sum(int(x[4])-int(x[3]) for x in (before, after, verify))
+            early, late = int(before[3])-start, end-int(verify[4])
+            require(scoped <= spans["scope"] and spans["anchors"] <= early+late
+                    and longest <= (late if name == "anchors.verify" else early),
+                    "conflicting metrics")
             require(end-shot < 15000, "reference expired")
         elif i == 1:
             require(hint == "noRegion" and not aligned, "conflicting metrics")
@@ -125,8 +165,11 @@ def continuity(mode, app, tick, partition, *, emit=False):
             and all(type(x) is int and 0 <= x < 10**15 for x in tick+partition), "incomplete continuity")
     first, last, gap, count = tick
     begin, written, cycle = partition
-    require(first <= begin <= written <= cycle <= begin+gap <= last, "continuity reversed")
-    require(2 <= count <= 730 and gap > 0 and 100*(count-1) <= last-first <= min(105000, (count-1)*gap),
+    # A single published tick has no previous interval. Its three zeroes are placeholders.
+    require(count >= 2, "incomplete continuity")
+    require(first <= begin <= written <= cycle <= last, "continuity reversed")
+    require(cycle <= begin+gap <= last and count <= 730 and gap > 0
+            and 100*(count-1) <= last-first <= min(105000, (count-1)*gap),
             "conflicting continuity")
     if emit:
         print("MK14", mode, "max gap start end write between check ms",
@@ -144,6 +187,7 @@ def lifecycle(mode, app, tick):
     require(type(tick) is list and len(tick) == 4 and all(type(x) is int for x in tick),
             "incomplete continuity")
     first, last, gap, count = tick
+    require(count >= 2, "incomplete continuity")
     require(app[-1][1] <= first <= last, "continuity reversed")
     require(first-app[-1][1] <= 2000, "continuity delayed")
     require(0 < gap <= 2000, "continuity gap")

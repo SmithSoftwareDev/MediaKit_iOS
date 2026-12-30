@@ -64,7 +64,9 @@ def metrics():
     # No native credit. Match the synthetic reference and frame clocks above.
     def cost(key, time, peak, match, mark):
         calls = {"ref": 6, "baseline": 4, "survey": 2}.get(key, 28)
-        return f"cost {key} 1 {time} " + "0 "*13 + f"{calls} {peak} 0 {match} {mark} 0"
+        # Three independently recorded ten-millisecond scope checks during calibration.
+        scope = 30 if key == "ref" else 0
+        return f"cost {key} 1 {time} 0 {scope} " + "0 "*11 + f"{calls} {peak} 0 {match} {mark} 0"
     return [cost("ref", "290 400 720", "anchors.lookup", "1 0 0", "diagonal"),
             cost("baseline", "730 800 850", "anchors.ready", "0 1 0", "noRegion"),
             cost("survey", "1000 2500 2550", "anchors.wait", "1 0 0", "noRegion"),

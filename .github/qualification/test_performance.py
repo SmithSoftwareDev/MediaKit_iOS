@@ -167,3 +167,88 @@ class Performance(unittest.TestCase):
             else:
                 with self.assertRaises(Invalid):
                     check()
+
+
+class TimingBoundaries(unittest.TestCase):
+    def test_equal_duration_reassignment_cannot_change_the_bottleneck(self):
+        # Same frame duration, same total work and valid names. Field access is
+        # before acquisition, so it cannot absorb 650 ms from after the shot.
+        for index, mode in enumerate(t.MODES):
+            proof = t.record(index)
+            proof["rows"][-2] = proof["rows"][-2].replace("3500 3800 3900", "3500 3635 4329")
+            proof["costs"][4] = ("cost sample2 1 3500 3635 4329 0 36 80 0 3 650 10 0 0 "
+                                  "19 19 5 7 28 cancel.buttons 5 1 0 1 diagonal 0")
+            visual.validate(proof, mode, t.SCOPE, "a"*64)
+            row = proof["costs"][4].split()
+            row[11], row[17], row[20], row[21] = "0", "655", "field.count", "655"
+            proof["costs"][4] = " ".join(row)
+            with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                visual.validate(proof, mode, t.SCOPE, "a"*64)
+
+    def test_nonzero_query_totals_require_a_possible_peak(self):
+        metrics = t.metrics()
+        metrics[4] = replace(metrics[4], 15, 1)
+        with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+            perf.receipt(t.MODES[0], t.with_scope(t.rows()), metrics)
+
+    def test_anchor_must_belong_to_its_own_phase(self):
+        for i, wrong in [(0, "anchors.open"), (1, "anchors.verify"), (2, "anchors.ready")]:
+            metrics = t.metrics()
+            metrics[i] = replace(metrics[i], 20, wrong)
+            with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                perf.receipt(t.MODES[0], t.with_scope(t.rows()), metrics)
+
+    def test_reference_cannot_omit_recorded_scope_time_or_misplace_anchor_work(self):
+        for col, value in [(7, 29), (6, 11)]:
+            metrics = t.metrics()
+            metrics[0] = replace(metrics[0], col, value)
+            if col == 6:
+                metrics[0] = replace(replace(metrics[0], 20, "anchors.verify"), 21, value)
+            with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                perf.receipt(t.MODES[0], t.with_scope(t.rows()), metrics)
+
+    def test_shot_partitions_and_phase_boundaries(self):
+        # Test equality and a one-millisecond excess. Overall elapsed time
+        # alone allows every excess below.
+        for i, part, budget, query in [
+                (0, "screenshot", 90, None), (0, "vision", 270, None),
+                (1, "anchors", 50, "anchors.ready"), (2, "anchors", 1500, "anchors.wait"),
+                (3, "cancel", 200, "cancel.hit"), (3, "save", 200, "save.hit"),
+                (3, "field", 200, "field.count"), (3, "blockers", 100, "blockers.keyboard"),
+                (3, "mapping", 100, None), (3, "vision", 100, None)]:
+            for delta in (0, 1):
+                with self.subTest(part=part, phase=i, delta=delta):
+                    metrics = t.metrics()
+                    row = metrics[i].split()
+                    row[6 + perf.PARTS.index(part)] = str(budget+delta)
+                    if query:
+                        row[20:22] = [query, str(budget+delta)]
+                    metrics[i] = " ".join(row)
+                    args = t.MODES[0], t.with_scope(t.rows()), metrics
+                    if delta:
+                        with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                            perf.receipt(*args)
+                    else:
+                        self.assertTrue(perf.receipt(*args))
+
+    def test_missing_shot_is_not_a_reversed_clock(self):
+        for shot, reason in [(0, "incomplete metrics"), (3499, "reversed metric clock")]:
+            metrics = t.metrics()
+            metrics[4] = replace(metrics[4], 4, shot)
+            with self.assertRaisesRegex(Invalid, reason):
+                perf.receipt(t.MODES[0], t.with_scope(t.rows()), metrics)
+
+    def test_one_tick_cannot_establish_a_gap_or_clock_reversal(self):
+        for i, mode in enumerate(t.MODES):
+            tick = [2300, 2300, 0, 1]
+            with self.assertRaisesRegex(Invalid, "incomplete continuity"):
+                perf.continuity(mode, t.trace(i), tick, [0, 0, 0])
+            with self.assertRaisesRegex(Invalid, "incomplete continuity"):
+                perf.lifecycle(mode, t.trace(i), tick)
+
+    def test_inconsistent_derived_gap_is_distinct_from_reversed_stamps(self):
+        for part, reason in [([2300, 2302, 2481], "conflicting continuity"),
+                             ([4900, 4902, 4930], "conflicting continuity"),
+                             ([2300, 2320, 2319], "continuity reversed")]:
+            with self.assertRaisesRegex(Invalid, reason):
+                perf.continuity(t.MODES[0], t.trace(), t.CLOCK, part)
