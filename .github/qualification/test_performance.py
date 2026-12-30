@@ -170,6 +170,54 @@ class Performance(unittest.TestCase):
 
 
 class TimingBoundaries(unittest.TestCase):
+    def test_reference_peak_and_total_share_both_intervals(self):
+        # Five early calls and one verify call, with 10 ms available on each side.
+        for peak, valid in [(10, True), (9, False), (4, False)]:
+            with self.subTest(peak=peak):
+                costs = t.metrics()
+                row = costs[0].split()
+                row[6], row[20], row[21] = "20", "anchors.verify", str(peak)
+                costs[0] = " ".join(row)
+                args = t.MODES[0], t.with_scope(t.rows()), costs
+                if valid:
+                    self.assertTrue(perf.receipt(*args))
+                else:
+                    with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                        perf.receipt(*args)
+
+    def test_reference_verification_limits_and_first_maximum(self):
+        for peak in (8509, 8507, 8511):
+            self.assertEqual(perf.reference_bounds(8534, "anchors.verify", peak, 27, 8511),
+                             (peak, peak))
+        for peak in (8506, 1500, 8512):
+            with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                perf.reference_bounds(8534, "anchors.verify", peak, 27, 8511)
+        # A peak reached early allows ties later, including a zero-ms tie.
+        self.assertEqual(perf.reference_bounds(0, "anchors.lookup", 0, 0, 0), (0, 0))
+        self.assertEqual(perf.reference_bounds(12, "anchors.lookup", 8, 10, 10), (2, 4))
+        self.assertEqual(perf.reference_bounds(6, "anchors.lookup", 1, 5, 1), (1, 1))
+        with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+            perf.reference_bounds(6, "anchors.exists", 1, 5, 1)
+
+    def test_reference_windows_cannot_lend_time_to_other_work(self):
+        # 17 ms with a 7 ms early peak forces 10 early and 7 late. Mapping
+        # fits in 20 + 270 ms. Scope has 30 stamped ms plus 90 + 270 + 3 ms.
+        # With both ends full, only two middle writes of at most 6 ms fit.
+        for query, total, peak, column, limit in [
+                ("lookup", 17, 7, 9, 290), ("lookup", 17, 7, 7, 393),
+                ("verify", 20, 10, 26, 12)]:
+            with self.subTest(column=column):
+                costs = t.metrics()
+                row = costs[0].split()
+                row[6], row[20], row[21] = str(total), "anchors."+query, str(peak)
+                row[column] = str(limit)
+                costs[0] = " ".join(row)
+                args = t.MODES[0], t.with_scope(t.rows()), costs
+                self.assertTrue(perf.receipt(*args))
+                costs[0] = replace(costs[0], column, limit+1)
+                with self.assertRaisesRegex(Invalid, "conflicting metrics"):
+                    perf.receipt(*args)
+
     def test_equal_duration_reassignment_cannot_change_the_bottleneck(self):
         # Same frame duration, same total work and valid names. Field access is
         # before acquisition, so it cannot absorb 650 ms from after the shot.

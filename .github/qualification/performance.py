@@ -68,6 +68,51 @@ def check_work(stage, spans, calls, name, longest, ok, start, shot, end):
     require(before <= shot - start and after <= end - shot, "conflicting metrics")
 
 
+def reference_windows(core, spans, start, shot, end, journal, write_peak):
+    """Find the space for the five early queries and the single final verify."""
+    probes = [next((r.split() for r in core if r.startswith("scope "+key+" ")), [])
+              for key in ("refBefore", "refAfter", "refVerify")]
+    require(all(len(x) == 10 for x in probes), "conflicting metrics")
+    intervals = [(int(x[3]), int(x[4])) for x in probes]
+    (b0, b1), (a0, a1), (v0, v1) = intervals
+    require(start <= b0 <= b1 <= shot <= a0 <= a1 <= v0 <= v1 <= end, "reversed metric clock")
+    early, late = b0 - start, end - v1
+    # The two middle scope tails cannot overlap capture, image work or mapping.
+    # Fit as much mapping as possible before refAfter, the rest before refVerify.
+    left = shot - spans["screenshot"] - b1
+    right = v0 - a1 - sum(spans[k] for k in IMAGE) - max(0, spans["mapping"] - (a0 - shot))
+    tails = spans["scope"] - sum(stop - begin for begin, stop in intervals)
+    require(min(left, right, tails) >= 0, "conflicting metrics")
+
+    # One journal write per window (handoff and three probes). Work that cannot
+    # fit the middle two writes must fit the two ends, each capped by write_peak.
+    spare = early + late - spans["anchors"]
+    ends = max(0, journal - min(left, write_peak) - min(right, write_peak))
+    require(ends <= min(spare, 2 * write_peak) and journal + tails <= spare + left + right,
+            "conflicting metrics")
+    reserve = max(0, ends - write_peak)
+    # Only handoff can use early slack. All scope tails and remaining writes
+    # share the middle gaps and any time left after the refVerify probe.
+    late_need = tails + max(0, journal - write_peak) - left - right
+    return early - reserve, late - max(reserve, late_need)
+
+
+def reference_bounds(total, name, peak, early, late):
+    """Inclusive bounds on verify time in ms, with all other queries before refBefore."""
+    queries = ANCHORS["ref"]
+    index = queries.index(name.removeprefix("anchors."))
+    count = len(queries) - 1
+    # CaptureCost keeps the first maximum. Each earlier call must be at least
+    # one integer millisecond shorter, while later calls can tie the peak.
+    early_max = min(early, count * peak - index)
+    early_min, late_min = (0, peak) if index == count else (peak, 0)
+    # One verify duration must leave a feasible remainder in the early window.
+    low = max(late_min, total - early_max)
+    high = min(late, peak, total - early_min)
+    require(low <= high, "conflicting metrics")
+    return low, high
+
+
 def receipt(mode, core, rows, *, emit=False):
     """One ordered suffix after the original activities. Partial sections can describe a stop only."""
     require(type(rows) is list and 1 <= len(rows) <= LIMIT and
@@ -125,19 +170,11 @@ def receipt(mode, core, rows, *, emit=False):
             require("handoff "+str(start) in core and len(calibrated) == 1 and
                     calibrated[0] == "calibrated "+str(int(hint == "diagonal"))
                     and quality == "literal" and not aligned, "conflicting metrics")
-            before, after, verify = [next((r.split() for r in core if r.startswith("scope "+key+" ")), [])
-                                     for key in ("refBefore", "refAfter", "refVerify")]
-            require(all(len(x) == 10 for x in (before, after, verify)) and
-                    int(before[4]) <= shot - spans["screenshot"] <= shot <= int(after[3])
-                    and int(after[4]) + sum(spans[k] for k in IMAGE) <= int(verify[3])
-                    and int(verify[4]) <= end, "conflicting metrics")
-            # These three independently stamped scope intervals exclude activity writes.
-            scoped = sum(int(x[4])-int(x[3]) for x in (before, after, verify))
-            early, late = int(before[3])-start, end-int(verify[4])
-            require(scoped <= spans["scope"] and spans["anchors"] <= early+late
-                    and longest <= (late if name == "anchors.verify" else early),
-                    "conflicting metrics")
+            early, late = reference_windows(core, spans, start, shot, end, journal, peak)
+            low, high = reference_bounds(spans["anchors"], name, longest, early, late)
             require(end-shot < 15000, "reference expired")
+            if emit:
+                print("MK14", mode, "ref verify ms", "fixed" if low == high else "indeterminate", low, high)
         elif i == 1:
             require(hint == "noRegion" and not aligned, "conflicting metrics")
         elif i == 2:

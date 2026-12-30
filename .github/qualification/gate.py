@@ -36,23 +36,25 @@ def context():
     require(e["APP_COMMIT"] == APP == git("rev-parse", "HEAD")
             and e["APP_TREE"] == TREE == git("rev-parse", "HEAD^{tree}"), "source mismatch")
     require(git("rev-parse", "FETCH_HEAD") == e["GITHUB_SHA"]
-            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "0731b912bc90cd623997a98d67e9b519cc4d0e13"
-            and git("rev-parse", "FETCH_HEAD~1^{tree}") == "a1f30f300de9715d541863df6e8157594c9cf953"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~1") == "58d235e8ac2e51a62f9af89ed6a5d1e4fc7749e6"
-            and git("rev-parse", "FETCH_HEAD~2^{tree}") == "a0eb6de140c72cb27d70053165db5ee4744cd59a"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~2") == "45412d58a3e59fb004d84005c7f5809ec3ed9b35"
-            and git("rev-parse", "FETCH_HEAD~3^{tree}") == "915443dfb91e2f64c3d13496ce8cb64a160fa811"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~3") == "b2ded69cd1421cca7caae90a7b33702735837380"
-            and git("rev-parse", "FETCH_HEAD~4^{tree}") == "31cd9afbee537a1ad2781b0ccbf99cc045502256"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~4") == "b165ae7b378f178cbe98c16da12dcc09ae928377"
-            and git("rev-parse", "FETCH_HEAD~5^{tree}") == "3c4068ed483d59c432e99aaf99614f1d2c097c3e"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~5") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
-            and git("rev-parse", "FETCH_HEAD~6^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~6") == "363f311ea24015ece28187986df470118a5d22c7"
-            and git("rev-parse", "FETCH_HEAD~7^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~7") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
-            and git("rev-parse", "FETCH_HEAD~8^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~8") == APP, "CI parent mismatch")
+            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "f673f45327943d0f0abbd24fd5beed6b18f24711"
+            and git("rev-parse", "FETCH_HEAD~1^{tree}") == "256ed1f859be4f67da8045e069552905cef25102"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~1") == "0731b912bc90cd623997a98d67e9b519cc4d0e13"
+            and git("rev-parse", "FETCH_HEAD~2^{tree}") == "a1f30f300de9715d541863df6e8157594c9cf953"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~2") == "58d235e8ac2e51a62f9af89ed6a5d1e4fc7749e6"
+            and git("rev-parse", "FETCH_HEAD~3^{tree}") == "a0eb6de140c72cb27d70053165db5ee4744cd59a"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~3") == "45412d58a3e59fb004d84005c7f5809ec3ed9b35"
+            and git("rev-parse", "FETCH_HEAD~4^{tree}") == "915443dfb91e2f64c3d13496ce8cb64a160fa811"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~4") == "b2ded69cd1421cca7caae90a7b33702735837380"
+            and git("rev-parse", "FETCH_HEAD~5^{tree}") == "31cd9afbee537a1ad2781b0ccbf99cc045502256"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~5") == "b165ae7b378f178cbe98c16da12dcc09ae928377"
+            and git("rev-parse", "FETCH_HEAD~6^{tree}") == "3c4068ed483d59c432e99aaf99614f1d2c097c3e"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~6") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
+            and git("rev-parse", "FETCH_HEAD~7^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~7") == "363f311ea24015ece28187986df470118a5d22c7"
+            and git("rev-parse", "FETCH_HEAD~8^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~8") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
+            and git("rev-parse", "FETCH_HEAD~9^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~9") == APP, "CI parent mismatch")
     require(e["GITHUB_RUN_ATTEMPT"] == "1" and e["GITHUB_RUN_ID"].isdigit(), "unsupported attempt")
     require(not git("status", "--porcelain", "--untracked-files=no"), "tracked source changed")
     check_inventory()
