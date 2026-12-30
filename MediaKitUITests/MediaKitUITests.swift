@@ -293,8 +293,8 @@ final class MediaKitUITests: XCTestCase {
   private enum ExitIssue: String, Error {
     case baseline, inactive, alert, presenter, unavailable, noTarget, duplicate, conflict
     case noDocument, badField, nonButton, blockedWrapper, blockedButton, blockedDocument
-    case noSheet, noOwner, competing, background, geometry, changed, deadlineBefore, deadlineAfter,
-      finalMismatch
+    case noSheet, noOwner, competing, background, geometry, changed, unsafePath
+    case deadlineBefore, deadlineAfter, finalMismatch
   }
 
   private struct Selection: Equatable {
@@ -571,6 +571,7 @@ final class MediaKitUITests: XCTestCase {
   private struct Pull: Equatable {
     let sheet: CGRect
     let path: CGRect
+    let header: Part
   }
 
   private func sheetState(
@@ -619,6 +620,97 @@ final class MediaKitUITests: XCTestCase {
     return path
   }
 
+  // A recursive snapshot can omit live controls. Treat every live role as
+  // an obstruction, even if disabled or unnamed, unless it is the bar itself
+  // or a positively identified structural ancestor. Never log this inventory.
+  @MainActor
+  private func clearPath(
+    _ path: CGRect, screen: CGRect, app: XCUIApplication, bar: XCUIElement, owner: Part,
+    wrapper: Part, save: Part, field: Part, deadline: TimeInterval
+  ) throws -> (app: Int, bar: Int) {
+    // Include the permitted one-point screen mapping error, including edges.
+    let region = path.insetBy(dx: -1, dy: -1)
+    func touches(_ rect: CGRect) -> Bool {
+      rect.minX <= region.maxX && rect.maxX >= region.minX
+        && rect.minY <= region.maxY && rect.maxY >= region.minY
+    }
+    func valid(_ rect: CGRect) -> Bool {
+      rect.size.width > 0 && rect.size.height > 0
+        && [rect.minX, rect.maxX, rect.minY, rect.maxY].allSatisfy(\.isFinite)
+    }
+    func inventory(
+      _ query: @autoclosure () -> XCUIElementQuery, limit: Int, global: Bool = false
+    ) throws -> [Part] {
+      let count = try checked(deadline) { query().count }
+      guard (1...limit).contains(count) else { throw ExitIssue.unavailable }
+      let items = try elements(query(), deadline)
+      guard items.count == count else { throw ExitIssue.changed }
+      var parts: [Part] = []
+      for item in items {
+        let part = try read(item, deadline)
+        guard part.type != .any, part.type != .application, part.type != .alert,
+          valid(part.frame), try checked(deadline, { item.frame == part.frame })
+        else { throw ExitIssue.geometry }
+        if touches(part.frame) {
+          guard global else { throw ExitIssue.conflict }
+          if part != owner {
+            // A rectangle covering the bar is insufficient evidence of parentage.
+            guard part.frame.contains(owner.frame), !relevant(part),
+              part.type == .window || part.type == .sheet
+                || (part.type == .other && part.label.isEmpty && part.identifier.isEmpty
+                  && !item.isHittable)
+            else { throw ExitIssue.conflict }
+            let nested = try elements(item.navigationBars.containing(savePredicate), deadline)
+            guard nested.count == 1, let only = nested.first, try read(only, deadline) == owner
+            else { throw ExitIssue.noOwner }
+          }
+        }
+        parts.append(part)
+      }
+      guard try checked(deadline, { query().count == count }) else { throw ExitIssue.changed }
+      return parts
+    }
+
+    // Snapshots remain vetoes. A clear snapshot alone never permits input.
+    let root = try projection(app, deadline)
+    let tree = try projection(bar, deadline)
+    guard root.first?.part.type == .application, root.first?.part.frame == screen,
+      tree.first?.part == owner, tree.filter({ $0.part == save }).count == 1,
+      !tree.dropFirst().contains(where: { touches($0.part.frame) }),
+      !root.contains(where: { $0.part.type == .alert || $0.part.type == .any || !valid($0.part.frame) })
+    else { throw ExitIssue.conflict }
+
+    let buttons = try inventory(app.buttons, limit: 64)
+    let fields = try inventory(app.textFields, limit: 64)
+    let children = try inventory(bar.descendants(matching: .any), limit: 64)
+    let live = try inventory(app.descendants(matching: .any), limit: 256, global: true)
+    for required in [owner, wrapper, save, field] {
+      guard live.filter({ $0 == required }).count == 1 else { throw ExitIssue.changed }
+    }
+    guard children.filter({ $0 == save }).count == 1,
+      live.filter({ named($0, exitNames + ["Save"]) }).count == 2,
+      live.filter({ document($0) }).count == 1
+    else { throw ExitIssue.duplicate }
+
+    // Compare multisets, independent of sibling order. A typed query or
+    // header descendant missing in the app-wide read makes the pass incomplete.
+    func covered(_ parts: [Part], by candidates: [Part], exact: Bool = false) -> Bool {
+      var remaining = candidates
+      for part in parts {
+        guard let i = remaining.firstIndex(of: part) else { return false }
+        remaining.remove(at: i)
+      }
+      return !exact || remaining.isEmpty
+    }
+    let overlaps = root.dropFirst().map(\.part).filter { touches($0.frame) }
+    guard covered(buttons, by: live.filter { $0.type == .button }, exact: true),
+      covered(fields, by: live.filter { $0.type == .textField }, exact: true),
+      covered(children, by: live), covered(tree.dropFirst().map(\.part), by: children),
+      covered(overlaps, by: live)
+    else { throw ExitIssue.changed }
+    return (live.count, children.count)
+  }
+
   @MainActor
   private func pullControl(
     _ app: XCUIApplication, _ wrapper: XCUIElement, _ exclusion: Part, _ save: Part,
@@ -644,21 +736,14 @@ final class MediaKitUITests: XCTestCase {
       tree.filter({ $0.part == save }).count == 1
     else { throw ExitIssue.background }
     let path = try pullPath(sheet, owner.frame, exclusion.frame, save.frame, field.frame)
-    let root = try projection(app, deadline)
-    guard !tree.dropFirst().contains(where: { $0.part.frame.intersects(path) }),
-      !root.contains(where: { $0.part.type == .alert })
-    else { throw ExitIssue.conflict }
-    for node in root where node.part.frame.intersects(path) {
-      let part = node.part
-      let enclosing = [.application, .window, .other, .sheet].contains(part.type)
-        && part.frame.contains(owner.frame) && !relevant(part)
-      guard part == owner || enclosing else { throw ExitIssue.conflict }
+    do {
+      _ = try clearPath(path, screen: screen, app: app, bar: bar, owner: owner,
+                        wrapper: exclusion, save: save, field: field, deadline: deadline)
+    } catch {
+      // Once an identified sheet fails exclusion, never poll past the obstacle.
+      throw ExitIssue.unsafePath
     }
-    let live = try elements(app.buttons, deadline)
-    guard live.count <= 64, try live.allSatisfy({ item in
-      try checked(deadline, { !item.frame.intersects(path) })
-    }),
-      try checked(deadline, { !wrapper.isHittable && wrapper.exists && bar.isHittable })
+    guard try checked(deadline, { !wrapper.isHittable && wrapper.exists && bar.isHittable })
     else { throw ExitIssue.conflict }
     let witness = try resolve(bar.buttons.matching(savePredicate), save, deadline)
     let document = try resolve(app.textFields.matching(documentField), field, deadline)
@@ -668,7 +753,7 @@ final class MediaKitUITests: XCTestCase {
     let selection = Selection(
       screen: screen, owner: reading.owner, ownerID: owner.identifier, frame: owner.frame,
       semantic: reading.semantic, target: exclusion, save: save, field: field,
-      pull: Pull(sheet: sheet, path: path))
+      pull: Pull(sheet: sheet, path: path, header: owner))
     return Control(selection: selection, container: bar, target: wrapper,
                    witness: witness, field: document)
   }
@@ -682,6 +767,7 @@ final class MediaKitUITests: XCTestCase {
       receipt("MKAct v=7 ms=\(ms())")
       guard uptime() < deadline, ms() - opened < 90_000 else { throw ExitIssue.deadlineAfter }
       control.target.tap()
+      receipt("MKDone v=7 ms=\(ms())")
       return
     }
     let choice = control.selection
@@ -696,8 +782,6 @@ final class MediaKitUITests: XCTestCase {
       }
       return coordinate
     }
-    let start = try anchor(pull.path.minY)
-    let end = try anchor(pull.path.maxY)
     guard app.state == .runningForeground, XCUIDevice.shared.orientation == .portrait,
       app.navigationBars.containing(savePredicate).count == 1,
       app.otherElements.matching(predicate(exitNames)).count == 1,
@@ -712,25 +796,41 @@ final class MediaKitUITests: XCTestCase {
       try checked(deadline, { app.buttons.matching(predicate(exitNames)).count == 0 })
     else { throw ExitIssue.finalMismatch }
     let recheck = ms()
-    let current = try projection(control.container, deadline)
-    guard let header = current.first?.part, header.type == .navigationBar,
-      header.frame == bar, header.enabled, header.identifier == choice.ownerID,
-      current.filter({ $0.part == choice.save }).count == 1,
-      !current.dropFirst().contains(where: { $0.part.frame.intersects(pull.path) })
-    else { throw ExitIssue.finalMismatch }
+    guard try read(control.container, deadline) == pull.header else { throw ExitIssue.finalMismatch }
     let pulse = try sheetState(choice.field, choice.screen, origin)
     guard pulse.frame == pull.sheet else { throw ExitIssue.changed }
     let time = ms()
     receipt("MKAct v=7 ms=\(time) pulse=\(pulse.tick)")
-    let live = try sheetState(choice.field, choice.screen, origin)
-    guard live.frame == pull.sheet, live.tick >= pulse.tick,
-      uptime() < deadline, ms() - opened < 90_000, ms() - time <= 250,
-      ms() - recheck <= 1000, ms() - pulse.tick <= 1000
-    else {
-      throw ExitIssue.deadlineAfter
+    // MKAct records intent. Repeat the complete exclusion pass after logging,
+    // with no further XCTest activity writes between that pass and dispatch.
+    let scan = ms()
+    let limit = min(deadline, origin + Double(min(time + 250, recheck + 1000, pulse.tick + 1000)) / 1000)
+    guard uptime() < limit else { throw ExitIssue.unsafePath }
+    let start = try anchor(pull.path.minY)
+    let end = try anchor(pull.path.maxY)
+    let coverage: (app: Int, bar: Int)
+    do {
+      guard try checked(limit, {
+        app.state == .runningForeground && XCUIDevice.shared.orientation == .portrait
+          && app.keyboards.count == 0 && app.alerts.count == 0 && app.frame == choice.screen
+          && control.container.isHittable && !control.target.isHittable
+          && control.witness.isHittable && control.field.isHittable
+      }) else { throw ExitIssue.finalMismatch }
+      coverage = try clearPath(pull.path, screen: choice.screen, app: app, bar: control.container,
+                               owner: pull.header, wrapper: choice.target, save: choice.save,
+                               field: choice.field, deadline: limit)
+    } catch {
+      throw ExitIssue.unsafePath
     }
+    let live = try sheetState(choice.field, choice.screen, origin)
+    let sent = ms()
+    guard live.frame == pull.sheet, live.tick >= pulse.tick,
+      scan >= time, sent >= scan, sent - opened < 90_000, sent - time < 250,
+      sent - recheck < 1000, sent - pulse.tick < 1000, uptime() < limit
+    else { throw ExitIssue.unsafePath }
     // Geometry-derived user drag, never a tap on either edge control.
     start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    receipt("MKDone v=7 ms=\(ms()) scan=\(scan) sent=\(sent) live=\(coverage.app) bar=\(coverage.bar)")
   }
 
   @MainActor
@@ -902,7 +1002,6 @@ final class MediaKitUITests: XCTestCase {
           try checked(deadline, { app.state == .runningForeground })
         else { throw ExitIssue.finalMismatch }
         try performExit(final, app: app, origin: origin, opened: start, deadline: deadline)
-        receipt("MKDone v=7 ms=\(ms())")
         terminal = choice.pull == nil ? "tapped" : "pulled"
         record(terminal, end: ms())
         return final
@@ -910,7 +1009,9 @@ final class MediaKitUITests: XCTestCase {
         let issue = (error as? ExitIssue) ?? .unavailable
         lastEnd = ms()
         record(issue.rawValue, end: lastEnd)
-        if kind != "trial" || uptime() >= deadline {
+        if kind != "trial" || issue == .unsafePath || previous?.selection.pull != nil
+          || uptime() >= deadline
+        {
           terminal = issue.rawValue
           return nil
         }
