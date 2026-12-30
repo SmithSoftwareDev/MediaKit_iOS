@@ -13,6 +13,7 @@ import exports
 import gate
 import lab
 import lab_evidence
+import performance
 import sessions
 import visual_evidence as evidence
 from inventory import Invalid, require
@@ -56,7 +57,7 @@ def local_trace(mode, device, data, sample, *, early=False):
         # This is still a failed method. Unexpected lifecycle evidence is a separate contradiction.
         require(not any((tmp / n).exists() or (tmp / n).is_symlink() for n in ("LabTrace", "VisualWitness"))
                 and not exports.copies(tmp), "unexpected pre-presentation evidence")
-        print("MK13", mode, "lifecycle unavailable before presentation")
+        print("MK14", mode, "lifecycle unavailable before presentation")
         return None
 
     def bounded(name):
@@ -71,17 +72,17 @@ def local_trace(mode, device, data, sample, *, early=False):
     with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
         signals, names = lab_evidence.signals(mode, bounded("LabTrace"))
     require(len(signals) <= 12 and len(names) == 1, "unbound request")
-    print("MK13", mode, "lifecycle", *(f"{key}@{ms}" for _, ms, key in signals))
+    print("MK14", mode, "lifecycle", *(f"{key}@{ms}" for _, ms, key in signals))
     tick = bounded("VisualWitness").decode("ascii")
-    require(re.fullmatch(mode + r"( [0-9]{1,15}){4}", tick), "unbound witness")
+    require(re.fullmatch(mode + r"( [0-9]{1,15}){7}", tick), "unbound witness")
     stamps = list(map(int, tick.split()[1:]))
-    print("MK13", mode, "picker coverage ms and ticks", *stamps)
+    print("MK14", mode, "picker coverage ms and ticks", *stamps[:4])
     staged = exports.copies(tmp)
     require({exports.NAME.fullmatch(f.name)[1].lower() for f in staged}
             == (names if mode == "kitVisual" else set())
             and all(f.stat().st_size == len(sample) and f.read_bytes() == sample for f in staged),
             "staged input changed")
-    return [list(x) for x in signals], names.pop(), stamps
+    return [list(x) for x in signals], names.pop(), stamps[:4], stamps[4:]
 
 
 def empty(device, data, folder):
@@ -93,7 +94,7 @@ def empty(device, data, folder):
 
 def validate(proof, mode, scope, digest):
     gate.fields(proof, ("scope", "mode", "method", "sample", "original", "providerEmpty", "rows",
-                        "app", "token", "tick", "reading", "device", "directory", "shutdown"))
+                        "app", "token", "tick", "partition", "costs", "reading", "device", "directory", "shutdown"))
     require(proof["scope"] == scope and proof["mode"] == mode and proof["method"] == [evidence.method(mode)]
             and proof["sample"] == digest and proof["original"] == exports.HEIC
             and proof["providerEmpty"] is True and proof["shutdown"] is True, "incomplete observation")
@@ -101,6 +102,8 @@ def validate(proof, mode, scope, digest):
             and all(type(n) is int and n >= 0 for n in proof["directory"])
             and sessions.UUID.fullmatch(proof["device"]), "invalid simulator binding")
     outcome = evidence.outcome(mode, proof["rows"], proof["app"], proof["tick"])
+    performance.continuity(mode, proof["app"], proof["tick"], proof["partition"])
+    require(performance.receipt(mode, proof["rows"], proof["costs"]), "incomplete metrics")
     require(outcome == proof["reading"] and proof["rows"][0][5:].lower() == proof["token"],
             "observation mismatch")
 
@@ -117,10 +120,9 @@ def trial(root, folder, mode, scope, device, data, original, sample):
             failures.append(stage)
             # Stages, allowlisted rejection categories and times only.
             reason = str(exc) if isinstance(exc, Invalid) else ""
-            if reason not in ("reference or baseline", "stale or reversed clock", "unexpected lifecycle",
-                              "unreliable picker witness", "stale or unsettled observation",
-                              "ambiguous or obstructed", "missing registered Save reference",
-                              "contradictory visual and accessibility evidence", "missing or extra frame",
+            if reason not in performance.REASONS + (
+                              "reference or baseline", "ambiguous or obstructed", "missing registered Save reference",
+                              "contradictory visual and accessibility evidence",
                               "missing local trace", "staged input changed", "unexpected local image",
                               "local output not bound to an intentional save", "unexpected pre-presentation evidence",
                               "missing portrait request", "unconfirmed setter return", "reversed portrait setup",
@@ -128,28 +130,31 @@ def trial(root, folder, mode, scope, device, data, original, sample):
                               "unexpected readiness stage", "incorrect readiness decision",
                               "invalid startup expiry", "missing or late handoff",
                               "stale readiness", "conflicting readiness", "missing or conflicting stop",
-                              "stale reference", "missing calibration", "missing baseline", "stale presenter"):
+                              "missing calibration", "missing baseline", "stale presenter"):
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "incomplete"
-            print("MK13", mode, stage, reason)
+            print("MK14", mode, stage, reason)
             return None
 
+    timeline = None
     captured = {}
     bundle = folder / "suite.xcresult"
     require(not bundle.exists() and not bundle.is_symlink(), "foreign result bundle")
     try:
         status = attempt("runner", lambda: subprocess.run(arguments(root, folder, mode), timeout=420,
                          stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT).returncode)
-        print("MK13", mode, "XCTest exit", status)
+        print("MK14", mode, "XCTest exit", status)
         cases = attempt("xctest", lambda: activities(bundle, mode, status, captured))
-        rows = attempt("journal", lambda: evidence.journal(mode, captured.get("data")))
+        costs = []
+        rows = attempt("journal", lambda: evidence.journal(mode, captured.get("data"), costs=costs))
         normalized = attempt("readiness", lambda: evidence.calibration(mode, rows, emit=True)) if rows else None
+        metrics = attempt("metrics", lambda: performance.receipt(mode, rows, costs, emit=True)) if rows else None
         early = normalized == []
         if early:
             failures.append("precalibration")
             if cases or status == 0:
-                print("MK13", mode, "conflicting XCTest success and early stop")
+                print("MK14", mode, "conflicting XCTest success and early stop")
         elif normalized:
-            attempt("timeline", lambda: evidence.frames(mode, normalized, emit=True))
+            timeline = attempt("timeline", lambda: evidence.frames(mode, normalized, emit=True))
     finally:
         # Only the newly created result of this particular session is disposable.
         if bundle.is_dir() and not bundle.is_symlink():
@@ -158,16 +163,19 @@ def trial(root, folder, mode, scope, device, data, original, sample):
     witness = attempt("witness", lambda: local_trace(mode, device, data, sample, early=early))
     provider = attempt("provider", lambda: empty(device, data, folder))
     source = exports.fixture() == original and (root / "input.jpg").read_bytes() == sample
-    print("MK13", mode, "unchanged inputs", source, "empty local provider", provider is True)
-    app, token, tick = witness or (None, None, None)
+    print("MK14", mode, "unchanged inputs", source, "empty local provider", provider is True)
+    app, token, tick, partition = witness or (None, None, None, None)
+    if witness:
+        attempt("continuity", lambda: performance.continuity(mode, app, tick, partition, emit=True))
     reading = None
-    if normalized and witness:
+    if normalized and timeline and witness and "continuity" not in failures:
         reading = attempt("correlation", lambda: evidence.outcome(mode, rows, app, tick))
-    require(not failures and status == 0 and cases and rows and reading and provider is True
+    require(not failures and metrics and status == 0 and cases and rows and reading and provider is True
             and source and rows[0][5:].lower() == token, "incomplete observation")
-    print("MK13", evidence.method(mode), "observation method passed")
+    print("MK14", evidence.method(mode), "observation method passed")
     return dict(scope=scope, mode=mode, method=cases, sample=hashlib.sha256(sample).hexdigest(),
                 original=exports.HEIC, providerEmpty=True, rows=rows, app=app, token=token, tick=tick,
+                partition=partition, costs=costs,
                 reading=reading, device=device, directory=sessions.read(folder / "directory.json"))
 
 
@@ -188,21 +196,21 @@ def session(root, mode, scope, tools):
         stage = "observe"
         proof = trial(root, folder, mode, scope, device, data, original, sample)
     except BaseException:
-        print("MK13", mode, stage, "failed")
+        print("MK14", mode, stage, "failed")
         raise
     finally:
         try:
             sessions.shutdown(device, data)
             require(sessions.require_same(device, data, cleanup=True) == "Shutdown", "shutdown unconfirmed")
-            print("MK13", mode, "shutdown confirmed")
+            print("MK14", mode, "shutdown confirmed")
         except (Exception, SystemExit):
-            print("MK13", mode, "secondary cleanup failure" if proof is None else "cleanup failure")
+            print("MK14", mode, "secondary cleanup failure" if proof is None else "cleanup failure")
             if proof is not None:
                 raise
     proof["shutdown"] = True
     validate(proof, mode, scope, lab.sample_digest(root))
     sessions.write(folder / "visual.json", proof)
-    print("MK13", mode, "observation only", *proof["reading"])
+    print("MK14", mode, "observation only", *proof["reading"])
 
 
 def report(root, scope, steps):
@@ -217,7 +225,7 @@ def report(root, scope, steps):
         proof = sessions.read(folder / "visual.json")
         validate(proof, mode, scope, digest)
         owner = sessions.read(folder / "owned.json")
-        require(owner["name"] == "PickerLab-CI13-" + mode and owner["id"] == proof["device"]
+        require(owner["name"] == "PickerLab-CI14-" + mode and owner["id"] == proof["device"]
                 and Path(owner["path"]).is_absolute()
                 and proof["directory"] == sessions.read(folder / "directory.json"), "foreign device")
         identities.add(owner["id"].lower())
@@ -225,7 +233,7 @@ def report(root, scope, steps):
         directories.add(tuple(proof["directory"]))
         tokens.add(proof["token"])
     require(len(identities) == len(paths) == len(directories) == len(tokens) == 2, "session reuse")
-    print("MK13 Two independent visual observations. No cancel, save or accessibility acceptance.")
+    print("MK14 Two independent visual observations. No cancel, save or accessibility acceptance.")
 
 
 def main(action):
@@ -250,5 +258,5 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except (Exception, SystemExit):
-        print("MK13 stage incomplete")
+        print("MK14 stage incomplete")
         raise SystemExit(1) from None

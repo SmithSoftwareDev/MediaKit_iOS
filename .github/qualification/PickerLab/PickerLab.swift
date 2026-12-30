@@ -34,6 +34,8 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
   private var firstTick = 0
   private var lastTick = 0
   private var maxGap = 0
+  private var writeEnd = 0
+  private var gapDetail = "0 0 0"
   private var ticks = 0
   private var expected: UIDocumentPickerViewController?
   private var failed = false
@@ -102,7 +104,7 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
   }
 
   // A separate app-side witness. The UI test cannot make this file by reading a label.
-  private func witness(_ picker: UIDocumentPickerViewController) {
+  private func witness(_ picker: UIDocumentPickerViewController, cycle: Int) {
     guard let window = picker.viewIfLoaded?.window, let scene = window.windowScene,
       scene.activationState == .foregroundActive, scene.interfaceOrientation == .portrait,
       scene === root?.viewIfLoaded?.window?.windowScene, intact()
@@ -111,12 +113,19 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
       return
     }
     let now = Int(ProcessInfo.processInfo.systemUptime * 1000)
-    if ticks == 0 { firstTick = now } else { maxGap = max(maxGap, now - lastTick) }
+    if ticks == 0 {
+      firstTick = now
+    } else if now - lastTick > maxGap {
+      // Partition the longest interval. The middle span can include skipped iterations.
+      maxGap = now - lastTick
+      gapDetail = "\(lastTick) \(writeEnd) \(cycle)"
+    }
     ticks += 1
     lastTick = now
-    let proof = "\(mode) \(firstTick) \(lastTick) \(maxGap) \(ticks)"
+    let proof = "\(mode) \(firstTick) \(lastTick) \(maxGap) \(ticks) \(gapDetail)"
     do {
       try Data(proof.utf8).write(to: temp.appendingPathComponent("VisualWitness"), options: .atomic)
+      writeEnd = Int(ProcessInfo.processInfo.systemUptime * 1000)
     } catch {
       record("invalid")
     }
@@ -127,6 +136,7 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
     let deadline = ProcessInfo.processInfo.systemUptime + 105
     var seen: UIDocumentPickerViewController?
     while !failed && ProcessInfo.processInfo.systemUptime < deadline {
+      let cycle = Int(ProcessInfo.processInfo.systemUptime * 1000)
       if let parent = root {
         if let front = parent.presentedViewController {
           let candidates = ([front] + front.children).compactMap {
@@ -145,7 +155,7 @@ private final class Observation: NSObject, ObservableObject, UIDocumentPickerDel
               seen = picker
               record("settled")
             }
-            if visual { witness(picker) }
+            if visual { witness(picker, cycle: cycle) }
           } else if visual && seen != nil {
             record("invalid")
             return

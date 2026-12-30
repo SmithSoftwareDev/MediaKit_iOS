@@ -1,8 +1,9 @@
-"""CI13 is observation only. No branch of this reader can produce an interaction receipt."""
+"""CI14 is observation only. No branch of this reader can produce an interaction receipt."""
 import json
 import re
 
 import comparison
+import performance
 import sessions
 from inventory import require
 
@@ -24,19 +25,19 @@ def method(mode):
     return "PickerLabUITests/VisualTests/" + METHODS[mode]
 
 
-def journal(mode, data):
+def journal(mode, data, *, costs=None):
     nodes = comparison.native_activities(data, method(mode))
     raw = json.dumps(data)
-    require(all(tag == "MK13A[" for tag in re.findall(r"MK[0-9]+[AD]\[", raw)), "foreign journal")
+    require(all(tag == "MK14A[" for tag in re.findall(r"MK[0-9]+[AD]\[", raw)), "foreign journal")
     rows = []
-    prefix = "MK13A[" + mode + " "
+    prefix = "MK14A[" + mode + " "
 
     def visit(items, parent=None):
         for item in items:
             title = item.get("title")
             event = None
-            if type(title) is str and "MK13A[" in title:
-                require(len(rows) < MAX_ROWS and title.startswith(prefix) and title.endswith("]")
+            if type(title) is str and "MK14A[" in title:
+                require(len(rows) < MAX_ROWS + performance.LIMIT and title.startswith(prefix) and title.endswith("]")
                         and len(title) <= 260 and title.isascii(), "invalid activity")
                 event = title[len(prefix):-1]
                 require((parent is None and event != "schema")
@@ -46,13 +47,20 @@ def journal(mode, data):
             visit(item.get("childActivities", []), event)
 
     visit(nodes)
-    require(len(rows) == raw.count("MK13A[") and len(rows) >= 2
+    require(len(rows) == raw.count("MK14A[") and len(rows) >= 2
             and rows[0].startswith("open ") and sessions.UUID.fullmatch(rows[0][5:])
             and rows[1] == "schema", "unattributed or missing activity")
-    print("MK13", mode, "native nested journal", len(rows))
+    print("MK14", mode, "native nested journal", len(rows))
+    tail = next((i for i, row in enumerate(rows) if row.startswith(("cost ", "journal "))), len(rows))
+    require(tail <= MAX_ROWS and len(rows)-tail <= performance.LIMIT, "invalid activity count")
+    if tail != len(rows):
+        require(costs == [] and all(row.startswith(("cost ", "journal ")) for row in rows[tail:]),
+                "misplaced metrics")
+        costs.extend(rows[tail:])
+        rows = rows[:tail]
     if rows[-1] in ("stop scope", "stop reference", "stop anchors", "stop capture",
                     "stop imageOrientation", "stop mapping", "stop vision", "stop timing"):
-        print("MK13", mode, rows[-1])
+        print("MK14", mode, rows[-1])
     return rows
 
 
@@ -110,7 +118,7 @@ def calibration(mode, rows, *, emit=False):
         require(int(marker[1]) >= returned, "reversed portrait setup")
         returned = int(marker[1])
         if emit:
-            print("MK13", mode, "portrait", stage, returned)
+            print("MK14", mode, "portrait", stage, returned)
     require(not any(row.startswith("portrait ") for row in rows[4:]), "duplicate portrait setup")
     rows = rows[:2] + rows[4:]
     site = "launch"
@@ -118,7 +126,7 @@ def calibration(mode, rows, *, emit=False):
 
     def stopped(reason):
         if emit:
-            print("MK13", mode, "precalibration", site, reason, "timeline unavailable")
+            print("MK14", mode, "precalibration", site, reason, "timeline unavailable")
         return []
 
     # Only a timed-out launch can use this terminal form. It never grants readiness.
@@ -133,7 +141,7 @@ def calibration(mode, rows, *, emit=False):
                 and (phase in ("activity", "handoff") if ready else phase != "handoff")
                 and (offset > 2 or phase != "activity"), "invalid startup expiry")
         if emit:
-            print("MK13", mode, "deadline", phase, "elapsed", end - start)
+            print("MK14", mode, "deadline", phase, "elapsed", end - start)
         return True
 
     if expired(2):
@@ -158,11 +166,11 @@ def calibration(mode, rows, *, emit=False):
             anchored |= geometry == "valid"
             all_unknown &= direction == "unknown"
             if emit and index == 1:
-                print("MK13", mode, "initial readback", direction)
+                print("MK14", mode, "initial readback", direction)
             if emit and decision == "limit" and all_unknown:
-                print("MK13", mode, "persistent unknown")
+                print("MK14", mode, "persistent unknown")
         if emit:
-            print("MK13", mode, rows[offset])
+            print("MK14", mode, rows[offset])
         offset += 1
         if decision == "wait":
             index += 1
@@ -178,8 +186,8 @@ def calibration(mode, rows, *, emit=False):
             require(handoff and last <= int(handoff[1]) < origin + 8000, "missing or late handoff")
             last = int(handoff[1])
             if emit:
-                print("MK13", mode, "portrait confirmed by consecutive launch polls")
-                print("MK13", mode, "handoff elapsed", last - origin)
+                print("MK14", mode, "portrait confirmed by consecutive launch polls")
+                print("MK14", mode, "handoff elapsed", last - origin)
             offset += 1
             site, index = REFERENCE[0], 1
             continue
@@ -188,25 +196,27 @@ def calibration(mode, rows, *, emit=False):
                    "refAfter": ("vision", "mapping", "capture", "reference"),
                    "refVerify": ("anchors", "timing")}
         if len(rows) == offset + 1 and rows[offset] in {"stop " + item for item in reasons[site]}:
+            if emit and site == "refVerify" and rows[offset] == "stop timing":
+                print("MK14", mode, "reference expired")
             return stopped(rows[offset])
         if site == "refAfter":
             after = int(SCOPE.fullmatch(rows[offset - 1])[3])
         if site == "refVerify":
-            require(after is not None and last - after < 15000, "stale reference")
+            require(after is not None and last - after < 15000, "reference expired")
             break
         site = REFERENCE[REFERENCE.index(site) + 1]
 
     body = rows[offset:]
     require(body and body[0] in ("calibrated 0", "calibrated 1"), "missing calibration")
     if emit:
-        print("MK13", mode, "reference verified", body[0])
+        print("MK14", mode, "reference verified", body[0])
     if len(body) >= 2 and body[-1] == "stop scope":
         failed = SCOPE.fullmatch(body[-2])
         if failed and failed[1] not in ("launch", *REFERENCE):
             require(probe(body[-2], failed[1], 1, origin, last, False)[2] == "reject",
                     "conflicting readiness")
             if emit:
-                print("MK13", mode, "after calibration", body[-2])
+                print("MK14", mode, "after calibration", body[-2])
     require(len(body) >= 3 and body[1] == "baseline", "missing baseline")
     present = re.fullmatch("present (" + CLOCK + ")", body[2], re.ASCII)
     require(present and int(present[1]) >= last, "stale presenter")
@@ -224,16 +234,18 @@ def frames(mode, rows, *, emit=False):
     require(opened, "missing presenter")
     start = int(opened[1])
     survey = re.fullmatch("survey ("+CLOCK+") ("+WORD+") ("+WORD+")", rows[5], re.ASCII)
-    require(survey and start <= int(survey[1]) < start + 60000, "missing independent survey")
+    require(survey, "incomplete observation")
+    require(start <= int(survey[1]), "reversed capture clock")
+    require(int(survey[1]) < start + 60000, "presentation expired")
     last = int(survey[1])
     if emit:
-        print("MK13", mode, "unpaired text survey", *survey.groups())
+        print("MK14", mode, "present ms", start, "unpaired text survey", *survey.groups())
     samples = []
     for row in rows[6:]:
         if row.startswith("end "):
             break
         m = FRAME.fullmatch(row)
-        require(m and int(m[1]) == len(samples) + 1, "unexpected or reordered observation")
+        require(m and int(m[1]) == len(samples) + 1, "incomplete observation")
         code = PATTERN.fullmatch(m[6])
         require(code, "unrecognized category")
         begin, shot, end = map(int, m.group(2, 3, 4))
@@ -245,13 +257,17 @@ def frames(mode, rows, *, emit=False):
                     "contradictory visual and accessibility evidence")
         require((code[8] == "uncalibrated") == (rows[2] == "calibrated 0"), "unverified symbol")
         if emit:
-            print("MK13", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
-        require(start <= last <= begin <= shot <= end < start + 60000
-                and (not samples or samples[-1][1] < shot), "stale or reversed clock")
+            print("MK14", mode, "frame", m[1], "ms", begin, shot, end, "same", m[5], *code.groups())
+        require(start <= last <= begin <= shot <= end, "reversed capture clock")
+        if emit:
+            print("MK14", mode, "frame spans before after total age ms",
+                  shot-begin, end-shot, end-begin, end-start)
+        require(not samples or samples[-1][1] < shot, "duplicate capture clock")
+        require(end < start + 60000, "presentation expired")
         samples.append((begin, shot, end, code.groups(), same))
         last = end
     require(len(samples) >= 2 and len(rows) == len(samples) + 7 and rows[-1] == f"end {len(samples)}",
-            "missing or extra frame")
+            "incomplete observation")
     return start, samples
 
 
@@ -259,22 +275,14 @@ def outcome(mode, rows, app, tick):
     rows = calibration(mode, rows)
     require(rows, "precalibration failure")
     start, samples = frames(mode, rows)
-    timeline = ["request"] + (["bound"] if mode == "swiftVisual" else []) + ["settled"]
-    require(type(app) is list and all(type(i) is list and len(i) == 3 and type(i[0]) is int
-            and i[0] == 1 and type(i[1]) is int and type(i[2]) is str for i in app)
-            and [i[2] for i in app] == timeline and start <= app[0][1]
-            and all(a[1] <= b[1] for a, b in zip(app, app[1:])), "unexpected lifecycle")
-    require(type(tick) is list and len(tick) == 4 and all(type(x) is int for x in tick),
-            "missing picker witness")
-    first, last, gap, count = tick
-    require(app[-1][1] <= first <= app[-1][1] + 2000 and 2 <= count <= 730
-            and 0 < gap <= 2000 and 100*(count-1) <= last-first <= min(105000, (count-1)*gap)
-            and last-first >= gap, "unreliable picker witness")
+    performance.lifecycle(mode, app, tick)
+    require(start <= app[0][1], "unexpected lifecycle")
     a, b = samples[-2:]
-    require(first <= a[0] and b[1] <= last and b[4]
-            and 250 <= b[1]-a[1] <= 10000 and a[2] <= b[0]
-            and all(z[2]-z[0] <= 8000 and z[2]-z[1] <= 5000 for z in (a,b)),
-            "stale or unsettled observation")
+    require(tick[0] <= a[0] and b[1] <= tick[1], "continuity coverage")
+    require(b[4] and a[2] <= b[0] and b[1]-a[1] >= 250, "unstable observation")
+    require(b[1]-a[1] <= 10000, "pair interval expired")
+    require(all(z[2]-z[0] <= 8000 for z in (a,b)), "frame expired")
+    require(all(z[2]-z[1] <= 5000 for z in (a,b)), "verification expired")
     cancel, save, exit_role, writer, field, match, anchor, mark, risk = b[3]
     require(risk == "clear" and cancel not in ("multiple", "uncertain")
             and exit_role not in ("many", "conflict", "changed")

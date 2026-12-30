@@ -55,15 +55,29 @@ def trace(index=0):
 
 def payload(index=0):
     mode = MODES[index]
-    markers = [{"title": "MK13A[" + mode + " " + text + "]"} for text in with_scope(rows(index))]
+    markers = [{"title": "MK14A[" + mode + " " + text + "]"} for text in with_scope(rows(index))]
     markers[0]["childActivities"] = [markers.pop(1)]
     return dict(testIdentifier=ev.method(mode)+"()", testRuns=[dict(activities=markers)])
+
+
+def metrics():
+    # No native credit. Match the synthetic reference and frame clocks above.
+    def cost(key, time, peak, match, mark):
+        calls = {"ref": 6, "baseline": 4, "survey": 2}.get(key, 28)
+        return f"cost {key} 1 {time} " + "0 "*13 + f"{calls} {peak} 0 {match} {mark} 0"
+    return [cost("ref", "290 400 720", "anchors.lookup", "1 0 0", "diagonal"),
+            cost("baseline", "730 800 850", "anchors.ready", "0 1 0", "noRegion"),
+            cost("survey", "1000 2500 2550", "anchors.wait", "1 0 0", "noRegion"),
+            cost("sample1", "2600 2800 2900", "save.hit", "1 0 1", "diagonal"),
+            cost("sample2", "3500 3800 3900", "cancel.exists", "1 0 1", "diagonal"),
+            "journal 16 40 6"]
 
 
 def record(i):
     return dict(scope=SCOPE, mode=MODES[i], method=[ev.method(MODES[i])],
                 sample="a"*64, original=exports.HEIC, providerEmpty=True,
                 rows=with_scope(rows(i)), app=trace(i), token=KEYS[i].lower(), tick=CLOCK[:],
+                partition=[2300, 2302, 2478], costs=metrics(),
                 reading=["symbolHint", "wrapperBlocked", "none", "diagonal"],
                 device=KEYS[1-i], directory=[12, 15+i], shutdown=True)
 
@@ -82,8 +96,8 @@ class Visibility(unittest.TestCase):
     def test_foreign_method_root_and_competing_run(self):
         data = payload()
         for extra in [dict(testIdentifier="bad"), dict(testRuns=[]), dict(testRuns=data["testRuns"]*2),
-                      dict(activities=[]), dict(children=[]), dict(name="MK13A[foreign]"),
-                      dict(other="MK9A[foreign]"), dict(other="MK13D[unbound]")]:
+                      dict(activities=[]), dict(children=[]), dict(name="MK14A[foreign]"),
+                      dict(other="MK9A[foreign]"), dict(other="MK14D[unbound]")]:
             with self.assertRaises(Invalid):
                 ev.journal(MODES[0], {**data, **extra})
 
@@ -94,7 +108,7 @@ class Visibility(unittest.TestCase):
             if i == 0:
                 items.insert(1, items[0].pop("childActivities")[0])
             elif i == 1:
-                items[1]["title"] = "MK13A[kitVisual baseline]"
+                items[1]["title"] = "MK14A[kitVisual baseline]"
             else:
                 items[0]["name"] = items[0]["title"]
             with self.assertRaises(Invalid):
@@ -234,7 +248,7 @@ class Driver(unittest.TestCase):
             p = record(i)
             folder = self.root / mode
             folder.mkdir()
-            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI13-"+mode,
+            sessions.write(folder / "owned.json", dict(id=p["device"], name="PickerLab-CI14-"+mode,
                            path=str(self.root / str(i))))
             sessions.write(folder / "directory.json", p["directory"])
             sessions.write(folder / "visual.json", p)

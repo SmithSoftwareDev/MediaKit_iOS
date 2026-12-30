@@ -58,16 +58,27 @@ struct Literal {
   let key: String
   private(set) var state = "none"
   private(set) var box: CGRect?
+  private(set) var exact = 0
+  private(set) var related = 0
+  private(set) var aligned = 0
 
   init(_ key: String) { self.key = key }
 
-  mutating func receive(_ text: String, confidence: Float, box: CGRect) {
+  mutating func receive(_ text: String, confidence: Float, box: CGRect, anchor: CGRect? = nil) {
     let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard value.lowercased().contains(key.lowercased()) else { return }
+    // Count every candidate, even after a collision. Never use these counts to resolve one.
+    let strong = value == key && (0.8...1).contains(confidence)
+    if strong {
+      exact += 1
+      if anchor?.insetBy(dx: -3, dy: -3).contains(box) == true { aligned += 1 }
+    } else {
+      related += 1
+    }
     if state != "none" {
       state = "multiple"
       self.box = nil
-    } else if value == key && (0.8...1).contains(confidence) {
+    } else if strong {
       state = "literal"
       self.box = box
     } else {
@@ -89,10 +100,13 @@ struct Control {
 // A symmetric, high-contrast diagonal pattern is an icon hint only. It has no semantic meaning.
 // Restrict analysis to a measured rectangle and compare diagonals with axial neighbors.
 enum Mark {
+  static func eligible(_ rect: CGRect?, size: CGSize) -> Bool {
+    guard let r = rect, !r.isEmpty, CGRect(origin: .zero, size: size).contains(r) else { return false }
+    return (20...88).contains(r.width) && (20...88).contains(r.height)
+  }
+
   static func classify(_ rect: CGRect?, size: CGSize, luma: (Int, Int) -> Int) -> String {
-    guard let r = rect, !r.isEmpty, CGRect(origin: .zero, size: size).contains(r),
-      (20...88).contains(r.width), (20...88).contains(r.height)
-    else { return "unlocated" }
+    guard let r = rect, eligible(r, size: size) else { return "unlocated" }
     let x = Int(r.midX)
     let y = Int(r.midY)
     var lo = 255
@@ -247,5 +261,41 @@ final class StartupWindow: @unchecked Sendable {
     if !accepted || finish { closed = true }
     last = stamp
     return (stamp, accepted)
+  }
+}
+
+// Bounded, main-thread diagnostic totals. No pixels, coordinates, strings from the UI or actions.
+struct CaptureCost {
+  enum Part: Int, CaseIterable {
+    case anchors, scope, screenshot, mapping, setup, vision, reduce, gray, symbol
+    case cancel, save, field, blockers
+  }
+
+  let stage: String
+  let start: Int
+  var shot = 0
+  var matches = "0 0 0"
+  var activities = 0
+  var hint = "skipped"
+  private(set) var totals = Array(repeating: 0, count: Part.allCases.count)
+  private(set) var calls = 0
+  private(set) var peak = "none"
+  private(set) var longest = 0
+
+  mutating func add(_ part: Part, _ ms: Int, query: String = "") {
+    totals[part.rawValue] += ms
+    if !query.isEmpty {
+      if calls == 0 || ms > longest {
+        peak = "\(part).\(query)"
+        longest = ms
+      }
+      calls += 1
+    }
+  }
+
+  func record(end: Int, complete: Bool) -> String {
+    let values = totals.map(String.init).joined(separator: " ")
+    return "cost \(stage) \(complete ? 1 : 0) \(start) \(shot) \(end) \(values) "
+      + "\(calls) \(peak) \(longest) \(matches) \(hint) \(activities)"
   }
 }

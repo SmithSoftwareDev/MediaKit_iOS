@@ -36,19 +36,21 @@ def context():
     require(e["APP_COMMIT"] == APP == git("rev-parse", "HEAD")
             and e["APP_TREE"] == TREE == git("rev-parse", "HEAD^{tree}"), "source mismatch")
     require(git("rev-parse", "FETCH_HEAD") == e["GITHUB_SHA"]
-            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "45412d58a3e59fb004d84005c7f5809ec3ed9b35"
-            and git("rev-parse", "FETCH_HEAD~1^{tree}") == "915443dfb91e2f64c3d13496ce8cb64a160fa811"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~1") == "b2ded69cd1421cca7caae90a7b33702735837380"
-            and git("rev-parse", "FETCH_HEAD~2^{tree}") == "31cd9afbee537a1ad2781b0ccbf99cc045502256"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~2") == "b165ae7b378f178cbe98c16da12dcc09ae928377"
-            and git("rev-parse", "FETCH_HEAD~3^{tree}") == "3c4068ed483d59c432e99aaf99614f1d2c097c3e"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~3") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
-            and git("rev-parse", "FETCH_HEAD~4^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~4") == "363f311ea24015ece28187986df470118a5d22c7"
-            and git("rev-parse", "FETCH_HEAD~5^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~5") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
-            and git("rev-parse", "FETCH_HEAD~6^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
-            and git("show", "-s", "--format=%P", "FETCH_HEAD~6") == APP, "CI parent mismatch")
+            and git("show", "-s", "--format=%P", "FETCH_HEAD") == "58d235e8ac2e51a62f9af89ed6a5d1e4fc7749e6"
+            and git("rev-parse", "FETCH_HEAD~1^{tree}") == "a0eb6de140c72cb27d70053165db5ee4744cd59a"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~1") == "45412d58a3e59fb004d84005c7f5809ec3ed9b35"
+            and git("rev-parse", "FETCH_HEAD~2^{tree}") == "915443dfb91e2f64c3d13496ce8cb64a160fa811"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~2") == "b2ded69cd1421cca7caae90a7b33702735837380"
+            and git("rev-parse", "FETCH_HEAD~3^{tree}") == "31cd9afbee537a1ad2781b0ccbf99cc045502256"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~3") == "b165ae7b378f178cbe98c16da12dcc09ae928377"
+            and git("rev-parse", "FETCH_HEAD~4^{tree}") == "3c4068ed483d59c432e99aaf99614f1d2c097c3e"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~4") == "a1983b76163b17fb6903a06d11ddd2529ff4ee95"
+            and git("rev-parse", "FETCH_HEAD~5^{tree}") == "76cbc15f393f6d369d3c002ad7737ed4304f5e39"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~5") == "363f311ea24015ece28187986df470118a5d22c7"
+            and git("rev-parse", "FETCH_HEAD~6^{tree}") == "451ab0a9833afe4fc84568297a48a4a569cd7951"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~6") == "81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4"
+            and git("rev-parse", "FETCH_HEAD~7^{tree}") == "238a827164a0163bbe6e3151026230cbed08cc74"
+            and git("show", "-s", "--format=%P", "FETCH_HEAD~7") == APP, "CI parent mismatch")
     require(e["GITHUB_RUN_ATTEMPT"] == "1" and e["GITHUB_RUN_ID"].isdigit(), "unsupported attempt")
     require(not git("status", "--porcelain", "--untracked-files=no"), "tracked source changed")
     check_inventory()

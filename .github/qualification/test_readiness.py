@@ -1,4 +1,4 @@
-"""Synthetic CI13 contracts only. No native execution or interaction credit."""
+"""Synthetic CI14 contracts only. No native execution or interaction credit."""
 import contextlib
 import io
 import tempfile
@@ -62,7 +62,7 @@ class PortraitFixture(unittest.TestCase):
             self.assertNotIn("portrait confirmed", output.getvalue())
 
     def test_reject_mixed_version_or_unbound_orientation_request(self):
-        for tag in ("MK8A", "MK12A", "MK13D", "MK14A"):
+        for tag in ("MK8A", "MK12A", "MK13D", "MK13A", "MK14D", "MK15A"):
             data = t.payload()
             data["testRuns"][0]["activities"].append({"title": tag+"[swiftVisual portrait request 1]"})
             with self.assertRaises(Invalid):
