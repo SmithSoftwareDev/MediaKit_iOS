@@ -1,4 +1,5 @@
-"""CI9. One build and two controlled sessions. Only read-only probes may recover."""
+"""Isolated simulator sessions. Only read-only probes may recover."""
+from contextlib import nullcontext
 import filecmp
 import json
 import os
@@ -15,6 +16,8 @@ import comparison
 import exports
 import gate
 import native
+import sheet
+import simulators
 from inventory import CANCEL, Invalid, SESSIONS, audits, ids, require
 
 UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
@@ -63,7 +66,7 @@ def observe(stage, *args):
 
 
 def inventory():
-    return gate.decode(observe("device-list", "list", "-j"))
+    return simulators.inventory()
 
 
 def entries(inv):
@@ -93,6 +96,8 @@ def create(root, lane, tool_record, prior_lanes=SESSIONS):
     # a user-visible device name nor an unverified response from simctl.
     before = inventory()
     model, runtime = template(before, os.environ["SIMULATOR_ID"], tool_record)
+    if tool_record == simulators.TOOLS:
+        require(simulators.select(before) == os.environ["SIMULATOR_ID"], "template selection drift")
     old = {d["udid"].upper() for _, d in entries(before)}
     paths = {Path(d["dataPath"]).resolve() for _, d in entries(before) if "dataPath" in d}
     for other in prior_lanes:
@@ -321,7 +326,8 @@ def cancellation(lane, device, data, folder, private):
 
 def correlate(lane, proof, markers, route):
     require(lane in CURRENT, "unrecognized cancellation session")
-    gate.fields(proof, ("trace", "matchedSaves", "cancelExports"))
+    extra = ("pulse",) if route == "pull" else ()
+    gate.fields(proof, ("trace", "matchedSaves", "cancelExports") + extra)
     require(type(proof["matchedSaves"]) is int and proof["matchedSaves"] == (2 if lane == "sequence" else 0)
             and type(proof["cancelExports"]) is int and proof["cancelExports"] == 0,
             "missing zero-export evidence")
@@ -341,10 +347,17 @@ def correlate(lane, proof, markers, route):
     require("active=1 controller=none attached=0 moving=0" in rows[request]
             and any(events[i] == "sample" and "active=1 controller=picker attached=1 moving=0" in rows[i]
                     for i in prior), "no independent presentation before first decision")
+    if route == "pull":
+        mark = comparison.ACTION.fullmatch(markers[6])
+        require(lane == "cancel" and type(proof["pulse"]) is int
+                and proof["pulse"] == int(mark[2]) and ticks[prior[-1]] <= proof["pulse"] <= action,
+                "unbound sheet pulse")
     for i in range(prior[-1], cleared):
         if ticks[i] <= action:
             require("active=1 controller=picker attached=1 moving=0" in rows[i],
                     "picker not settled throughout decision")
+            if route == "pull":
+                require(" sheet=1 locked=0" in rows[i], "sheet missing or locked")
     require(not set(events).intersection(("background", "inactive", "memory", "importResult"))
             and events.count("cancelled") <= 1, "unexpected cancellation lifecycle")
     if "cancelled" in events:
@@ -405,7 +418,7 @@ def validate(lane, record, scope):
     cases = {"passed": ids(lane), "audits": audits(lane)}
     if lane in ("sequence", "cancel"):
         route = record["cases"].get("exit") if isinstance(record["cases"], dict) else None
-        require(route in comparison.ROLES,
+        require(route in (*comparison.ROLES, "pull"),
                 "missing cancellation path")
         cases["source"] = {"method": CANCEL, "session": lane, "stream": "activities-v7"}
         cases["exit"] = route
@@ -451,10 +464,11 @@ def run_checks(lane, folder, products, scope, device, data):
             print("Session failure", lane, step, reason, flush=True)
 
     # One in-memory capture per method, also when XCTest exits unsuccessfully.
-    payloads = {}
+    payloads, seen = {}, {}
 
     def execute():
-        native.run(lane, "test", products, payloads)
+        with sheet.watch(device, data, seen) if lane == "cancel" else nullcontext():
+            native.run(lane, "test", products, payloads, ceiling=540 if lane == "cancel" else None)
         return read(folder / "cases.json")
 
     attempt("cases", execute)
@@ -474,6 +488,14 @@ def run_checks(lane, folder, products, scope, device, data):
     result["original"] = exports.fixture() == source
     print("Original fixture bytes", lane, "unchanged" if result["original"] else "changed")
     require(not failed, "session prerequisites or observations failed")
+    if lane == "cancel":
+        comparison.native_activities(payloads[CANCEL], CANCEL)
+        route = result["cases"]["exit"]
+        require(route in ("button", "pull"), "invalid dismissal route")
+        if route == "pull":
+            pulse = int(comparison.ACTION.fullmatch(result["cases"]["comparison"][6])[2])
+            require(pulse in seen and private["cancel"] == {seen[pulse]}, "wrong sheet request")
+            result["cancellation"]["pulse"] = pulse
     validate(lane, result, scope)
     return result
 
@@ -518,6 +540,9 @@ def session(lane, root, scope, tool_record):
     except (Exception, SystemExit) as error:
         failure(lane, "cleanup", error)
         raise
+    if lane == "cancel":
+        require(require_same(device, data, cleanup=True) == "Shutdown", "shutdown unconfirmed")
+        print("CI16 shutdown confirmed. Isolated interaction only. No accessibility or release verdict.")
     write(folder / "result.json", record)
     print("Session evidence verified", lane, flush=True)
 
@@ -563,10 +588,9 @@ def main(action):
     root = Path(os.environ["RUNNER_TEMP"])
     scope = gate.context()
     tool_record = tools(root)
-    if action == "report":
-        report(root, scope, tool_record, gate.decode(os.environ["STEPS_JSON"]))
-    else:
-        session(action, root, scope, tool_record)
+    require(tool_record == simulators.TOOLS, "incorrect CI16 tools")
+    require(action == "cancel", "only isolated cancellation is scheduled")
+    session(action, root, scope, tool_record)
 
 
 if __name__ == "__main__":

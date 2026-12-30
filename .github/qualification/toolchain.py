@@ -1,4 +1,4 @@
-"""Prefer the original Xcode and iPhone Air runtime. Record actual tools."""
+"""Require the qualified Xcode and iPhone Air runtime. Record actual tools."""
 import glob
 import json
 import os
@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+import simulators
 
 progress = {}
 
@@ -42,39 +44,30 @@ stage("xcode")
 xcode = run("xcodebuild", "-version")
 stage("swift", xcode=xcode.split()[1])
 swift = run("xcrun", "swift", "--version")
-stage("sdk")
+stage("device-sdk")
 device = run("xcrun", "--sdk", "iphoneos", "--show-sdk-version")
+stage("simulator-sdk")
 sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
-swift_match = re.search(r"Swift version (\d+(?:\.\d+)+)", swift)
+swift_match = re.search(r"Apple Swift version (\d+(?:\.\d+)+)", swift)
 stage("versions", swift=swift_match[1] if swift_match else "unrecognized", sdk=sdk, device=device)
-if version(xcode.split()[1]) < (26, 5) or not swift_match or version(swift_match[1]) < (6, 0):
-    raise SystemExit("Expected Xcode 26.5 or newer with Apple Swift 6 or newer")
-if device != sdk or version(sdk) < (26, 5):
-    raise SystemExit("Expected matching iOS and Simulator SDKs at least 26.5")
+versions = dict(Xcode=xcode.split()[1], build=xcode.split()[-1],
+                Swift=swift_match[1] if swift_match else "unrecognized",
+                iOS_sdk=device, simulator_sdk=sdk)
+if any(value != simulators.TOOLS[key] for key, value in versions.items()):
+    raise SystemExit("Required Xcode, Swift or SDK version unavailable")
 
 stage("inventory")
-inventory = json.loads(run("xcrun", "simctl", "list", "-j"))
-choices, runtimes = [], []
-for runtime in inventory["runtimes"]:
-    if not runtime["isAvailable"] or not runtime["name"].startswith("iOS "):
-        continue
-    runtimes.append(runtime["version"])
-    v = version(runtime["version"])
-    if not (18, 0) <= v[:2] <= version(sdk)[:2]:
-        continue
-    for d in inventory["devices"].get(runtime["identifier"], []):
-        if d["isAvailable"] and re.fullmatch(r"iPhone (Air|[0-9]+[a-z]?(?: Pro| Plus| Pro Max)?)", d["name"]):
-            choices.append((v[:2] == (26, 5), d["name"] == "iPhone Air", v, d["name"], d["udid"]))
-stage("devices", runtimes=runtimes)
-if not choices:
-    raise SystemExit("No compatible installed iPhone simulator")
-_, _, runtime, model, udid = max(choices)
+inventory = simulators.inventory()
+stage("devices")
+udid = simulators.select(inventory)
+stage("host")
 tools = {
     "host": os.environ["ImageOS"], "image": os.environ["ImageVersion"],
-    "macOS": run("sw_vers", "-productVersion"), "Xcode": xcode.split()[1],
-    "build": xcode.split()[-1], "Swift": swift_match[1], "iOS_sdk": device,
-    "simulator_sdk": sdk, "installed": runtimes,
-    "simulator": model, "runtime": ".".join(map(str, runtime)),
+    "macOS": run("sw_vers", "-productVersion"), **versions,
+    "installed": [r["version"] for r in inventory["runtimes"]
+                  if r["isAvailable"] is True and r["name"].startswith("iOS ")
+                  and re.fullmatch(r"\d+(?:\.\d+){1,2}", r["version"])],
+    "simulator": simulators.TOOLS["simulator"], "runtime": simulators.TOOLS["runtime"],
 }
 stage("ready")
 print(json.dumps(tools, indent=2))

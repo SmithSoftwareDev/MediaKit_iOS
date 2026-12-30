@@ -12,9 +12,10 @@ INDEX = r"([1-9][0-9]{0,2})"
 OPEN = re.compile("cancel open " + CLOCK)
 END = re.compile("cancel end " + INDEX + " " + CLOCK + r" ([a-zA-Z]+)")
 FAIL = set(("baseline inactive alert presenter unavailable noTarget duplicate conflict noDocument "
-            "badField nonButton blockedWrapper blockedButton blockedDocument noOwner competing "
+            "badField nonButton blockedWrapper blockedButton blockedDocument noSheet noOwner competing "
             "background geometry changed deadlineBefore deadlineAfter finalMismatch").split())
-PROGRESS = {"first", "shift", "repeat", "verified", "tapped"}
+FINISHED = {"tapped", "pulled"}
+PROGRESS = {"first", "shift", "repeat", "verified"} | FINISHED
 ROW = re.compile(
     rf"cancel (trial|fresh|action) {INDEX} {CLOCK} {CLOCK} ([a-zA-Z]+) ([0-9-]{{2}}) "
     r"(unknown|cancel|close|dismiss|save|conflict) ([01-]{3}) (unknown|sheet|navigation|toolbar)")
@@ -43,7 +44,7 @@ def scan(rows, proof):
     opened = OPEN.fullmatch(rows[0])
     late = PROBE.fullmatch(rows[-1])
     end = END.fullmatch(rows[-2] if late else rows[-1])
-    require(opened and end and end[3] in FAIL | {"tapped"}, "scan boundaries")
+    require(opened and end and end[3] in FAIL | FINISHED, "scan boundaries")
     entries = rows[1:-2] if late else rows[1:-1]
     start = int(opened[1])
     last = start
@@ -67,14 +68,16 @@ def scan(rows, proof):
         if verdict in ("deadlineBefore", "deadlineAfter"):
             require(stop >= start + 90000, "premature expiry")
         if verdict in PROGRESS:
-            require(m[6] == "10" and m[7] in ("cancel", "close", "dismiss")
-                    and m[8] == "111" and m[9] != "unknown", "incomplete positive observation")
+            pull = m.groups()[5:] == ("01", "cancel", "011", "navigation")
+            require(pull or (m[6] == "10" and m[7] in ("cancel", "close", "dismiss")
+                    and m[8] == "111" and m[9] != "unknown"), "incomplete positive observation")
             if kind == "trial":
                 require(verdict in (("shift", "repeat") if previous in ("first", "shift")
                                     else ("first",)), "missing prior candidate")
             else:
-                require(verdict == ("verified" if kind == "fresh" else "tapped"), "false progress")
-            if verdict in ("repeat", "verified", "tapped"):
+                finish = "pulled" if pull else "tapped"
+                require(verdict == ("verified" if kind == "fresh" else finish), "false progress")
+            if verdict in {"repeat", "verified"} | FINISHED:
                 require(reads and m.groups()[5:] == reads[-1].groups()[5:], "changed decision")
         if verdict in ("blockedWrapper", "nonButton", "blockedButton"):
             pair, hits = {"blockedWrapper": ("01", "011"), "nonButton": ("01", "111"),
@@ -93,7 +96,7 @@ def scan(rows, proof):
             "missing read or terminal count")
     require(end[3] == previous or (expected == "trial" and end[3] == "deadlineBefore"
                                    and int(end[2]) >= start + 90000), "conflicting end")
-    require((end[3] == "tapped") == (late is None), "probe and interaction conflict")
+    require((end[3] in FINISHED) == (late is None), "probe and interaction conflict")
     print("MK9 cancellation", "from", start, "to", end[2], "trials", ordinal, "outcomes",
           json.dumps(counts, sort_keys=True))
     for state, amount in states.most_common(12):
@@ -106,7 +109,8 @@ def scan(rows, proof):
         inspect_probe("cancel", rows[-1])
         return False
     require(proof and len(reads) >= 4, "missing interaction proof")
-    require(comparison.extract(proof, "") == "button" and proof[0] == "MKDiscover v=7 ms=" + opened[1],
+    route = "pull" if end[3] == "pulled" else "button"
+    require(comparison.extract(proof, "") == route and proof[0] == "MKDiscover v=7 ms=" + opened[1],
             "wrong decision source")
     for reading, marker in zip(reads[-4:-1], proof[1:4]):
         decision = comparison.READ.fullmatch(marker)

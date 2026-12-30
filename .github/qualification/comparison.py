@@ -7,16 +7,16 @@ from inventory import CANCEL, require
 ROLES = ("button", "child", "wrapper")
 MS = r"([0-9]{1,7})"
 INDEX = r"([1-9][0-9]{0,2})"
-ROUTE = r"(button|child|wrapper)"
+ROUTE = r"(button|child|wrapper|pull)"
 BEGIN = re.compile(r"MKDiscover v=7 ms=" + MS)
 READ = re.compile(
     r"MKScope v=7 stage=(first|second|fresh) i=" + INDEX + r" from=" + MS + r" to=" + MS
     + r" owner=(navigation|toolbar|sheet) route=" + ROUTE
     + r" witness=(save|field) semantic=(cancel|close|dismiss)"
-    + r" unique=1 same=1 active=1 alerts=0 presenter=0 hit=11 conflict=0")
+    + r" unique=1 same=1 active=1 alerts=0 presenter=0 hit=(11|01) conflict=0")
 CHOSEN = re.compile(r"MKChosen v=7 i=" + INDEX + r" route=" + ROUTE)
 SELECTED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=selected")
-ACTION = re.compile(r"MKAct v=7 ms=" + MS)
+ACTION = re.compile(r"MKAct v=7 ms=" + MS + r"(?: pulse=" + MS + r")?")
 DONE = re.compile(r"MKDone v=7 ms=" + MS)
 RETURNED = re.compile(r"MKExit v=7 route=" + ROUTE + r" phase=returned ms=" + MS)
 PATTERNS = (BEGIN, READ, READ, READ, CHOSEN, SELECTED, ACTION, DONE, RETURNED)
@@ -38,7 +38,7 @@ def diagnostics(text):
 
 
 def validate(markers, route):
-    require(route in ROLES and type(markers) is list and len(markers) == len(PATTERNS)
+    require(route in (*ROLES, "pull") and type(markers) is list and len(markers) == len(PATTERNS)
             and all(type(m) is str and len(m) <= 200 for m in markers),
             "incomplete semantic dismissal receipt")
     parsed = [pattern.fullmatch(m) for pattern, m in zip(PATTERNS, markers)]
@@ -55,6 +55,12 @@ def validate(markers, route):
     require(opened + (int(a[2])-1)*250 <= start <= end and end+250 <= second <= finish
             <= check <= ready <= touch <= completed <= back and touch-opened < 90000,
             "stale, overlapping or late dismissal evidence")
+    if route == "pull":
+        require((a[5], a[7], a[8], a[9]) == ("navigation", "save", "cancel", "01")
+                and act[2] and touch-1000 <= int(act[2]) <= touch,
+                "missing sheet pulse or mixed interaction")
+    else:
+        require(a[9] == "11" and act[2] is None, "invalid semantic control")
     return start, touch, back
 
 

@@ -1,20 +1,20 @@
-name: MediaKit Phase 3R SwiftUI witness diagnostic
-run-name: Phase 3R CI15 SwiftUI witness only 54be3f7e2086 · run ${{ github.run_id }}
+name: MediaKit Phase 3R exporter cancellation
+run-name: Phase 3R CI16 genuine cancellation 95ffb0d7658f · run ${{ github.run_id }}
 on:
   push:
-    branches: [qualification/phase-3r-witness-54be3f7e2086-ci15]
+    branches: [qualification/phase-3r-cancel-54be3f7e2086-ci16]
 
 permissions:
   contents: read
 concurrency:
-  group: phase-3r-witness-54be3f7e2086-ci15
+  group: phase-3r-cancel-54be3f7e2086-ci16
   cancel-in-progress: false
 defaults:
   run:
     shell: bash
 env:
-  APP_COMMIT: 54be3f7e20863b4c6e2f50aae1b1330ba3de1565
-  APP_TREE: da8d5882138fca1c9b45c80ef2854faad8bd351b
+  APP_COMMIT: 95ffb0d7658fbf7e65ffd51f42661ec7ff399e72
+  APP_TREE: 0950325548f45b9a1756bdb8d823dac0bf3d3757
   GIT_TERMINAL_PROMPT: '0'
   PYTHONDONTWRITEBYTECODE: '1'
 
@@ -41,93 +41,37 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = SmithSoftwareDev/MediaKit_iOS
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-witness-54be3f7e2086-ci15
+          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-cancel-54be3f7e2086-ci16
           echo "Run $GITHUB_RUN_ID · CI $GITHUB_SHA · candidate $APP_COMMIT · tree $APP_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
           git init -q .
           printf '#!/bin/sh\nprintf "%%s\\n" "$READ_TOKEN"\n' > "$RUNNER_TEMP/read-askpass"
           chmod 700 "$RUNNER_TEMP/read-askpass"
           if ! GIT_ASKPASS="$RUNNER_TEMP/read-askpass" git -c http.version=HTTP/1.1 fetch \
-            --quiet --depth=13 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
+            --quiet --depth=15 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
             "$GITHUB_REF" 2> "$RUNNER_TEMP/fetch.log"; then
             echo "Pinned checkout unavailable"
             exit 1
           fi
           unset READ_TOKEN
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P FETCH_HEAD)" = 89ae9e8e2559e7bf7a50f3f6c70fb9f1aa87f792
-          test "$(git rev-parse 'FETCH_HEAD~1^{tree}')" = 088667e774c75b91d4babbe151b8163b54155d3d
-          test "$(git show -s --format=%P FETCH_HEAD~1)" = f673f45327943d0f0abbd24fd5beed6b18f24711
-          test "$(git rev-parse 'FETCH_HEAD~2^{tree}')" = 256ed1f859be4f67da8045e069552905cef25102
-          test "$(git show -s --format=%P FETCH_HEAD~2)" = 0731b912bc90cd623997a98d67e9b519cc4d0e13
-          test "$(git rev-parse 'FETCH_HEAD~3^{tree}')" = a1f30f300de9715d541863df6e8157594c9cf953
-          test "$(git show -s --format=%P FETCH_HEAD~3)" = 58d235e8ac2e51a62f9af89ed6a5d1e4fc7749e6
-          test "$(git rev-parse 'FETCH_HEAD~4^{tree}')" = a0eb6de140c72cb27d70053165db5ee4744cd59a
-          test "$(git show -s --format=%P FETCH_HEAD~4)" = 45412d58a3e59fb004d84005c7f5809ec3ed9b35
-          test "$(git rev-parse 'FETCH_HEAD~5^{tree}')" = 915443dfb91e2f64c3d13496ce8cb64a160fa811
-          test "$(git show -s --format=%P FETCH_HEAD~5)" = b2ded69cd1421cca7caae90a7b33702735837380
-          test "$(git rev-parse 'FETCH_HEAD~6^{tree}')" = 31cd9afbee537a1ad2781b0ccbf99cc045502256
-          test "$(git show -s --format=%P FETCH_HEAD~6)" = b165ae7b378f178cbe98c16da12dcc09ae928377
-          test "$(git rev-parse 'FETCH_HEAD~7^{tree}')" = 3c4068ed483d59c432e99aaf99614f1d2c097c3e
-          test "$(git show -s --format=%P FETCH_HEAD~7)" = a1983b76163b17fb6903a06d11ddd2529ff4ee95
-          test "$(git rev-parse 'FETCH_HEAD~8^{tree}')" = 76cbc15f393f6d369d3c002ad7737ed4304f5e39
-          test "$(git show -s --format=%P FETCH_HEAD~8)" = 363f311ea24015ece28187986df470118a5d22c7
-          test "$(git rev-parse 'FETCH_HEAD~9^{tree}')" = 451ab0a9833afe4fc84568297a48a4a569cd7951
-          test "$(git show -s --format=%P FETCH_HEAD~9)" = 81e3c7fda3281a1c9bb4a41fb6aead2a930b31b4
-          test "$(git rev-parse 'FETCH_HEAD~10^{tree}')" = 238a827164a0163bbe6e3151026230cbed08cc74
-          test "$(git show -s --format=%P FETCH_HEAD~10)" = "$APP_COMMIT"
-          test "$(git rev-parse 'FETCH_HEAD:.github/qualification')" = 66aeab10e185ad3446e334337e5c980241434b95
+          test "$(git show -s --format=%P FETCH_HEAD)" = "$APP_COMMIT"
           test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
-          test "$(git show -s --format=%P "$APP_COMMIT")" = 825d847f10361fe02de5fcdb859f820928405388
-          test "$(git rev-parse "$APP_COMMIT^^{tree}")" = 9c4ae2aa55ddc2086e193902055f1b8ee71ab822
-          expected_app=$(printf '%s\n' MediaKitUITests/MediaKitUITests.swift)
+          test "$(git show -s --format=%P "$APP_COMMIT")" = b9c7fb220465f6e6fa55cd10e62ef2b4eae20d3c
+          test "$(git rev-parse "$APP_COMMIT~1^{tree}")" = fc2fb33532ef44bb02407822866d14398248941e
+          test "$(git rev-parse "$APP_COMMIT~12")" = 54be3f7e20863b4c6e2f50aae1b1330ba3de1565
+          test "$(git rev-parse "$APP_COMMIT~12^{tree}")" = da8d5882138fca1c9b45c80ef2854faad8bd351b
+          test "$(git rev-parse 'FETCH_HEAD:.github/qualification')" = 58dd72ec524f1c75dca6f20165a607a923370f34
+          expected_app=$(printf '%s\n' MediaKit/InspectionView.swift MediaKitUITests/MediaKitUITests.swift)
           test "$(git diff --no-renames --name-only "$APP_COMMIT^" "$APP_COMMIT" | LC_ALL=C sort)" = "$expected_app"
-          files=(
-            PickerLab/Decision.swift
-            PickerLab/PickerLab.swift
-            PickerLab/PickerLab.xcodeproj/project.pbxproj
-            PickerLab/PickerLab.xcodeproj/xcshareddata/xcschemes/PickerLab.xcscheme
-            PickerLab/PickerLabUITests.swift
-            PickerLab/VisualModel.swift
-            PickerLab/VisualTests.swift
-            PickerLab/main.swift
-            atlas.py
-            collect.py
-            comparison.py
-            exports.py
-            gate.py
-            inventory.csv
-            inventory.py
-            journal.py
-            lab.py
-            lab_evidence.py
-            native.py
-            performance.py
-            portable.py
-            reopen.swift
-            sessions.py
-            test_atlas.py
-            test_exports.py
-            test_journal.py
-            test_lab.py
-            test_performance.py
-            test_qualification.py
-            test_queries.py
-            test_readiness.py
-            test_reliability.py
-            test_sessions.py
-            test_visual.py
-            toolchain.py
-            visual.py
-            visual_evidence.py
-          )
-          expected=$(printf '.github/qualification/%s\n' "${files[@]}"
+          changes=(comparison.py gate.py journal.py sessions.py sheet.py simulators.py test_cancel.py toolchain.py)
+          expected=$(printf '.github/qualification/%s\n' "${changes[@]}"
                      printf '.github/workflows/qualify-phase-3r.yml\n')
           test "$(git diff --no-renames --name-only "$APP_COMMIT" FETCH_HEAD | LC_ALL=C sort)" = "$expected"
+          files=(collect.py comparison.py exports.py gate.py inventory.csv inventory.py journal.py
+                 native.py reopen.swift sessions.py sheet.py simulators.py toolchain.py)
           mkdir "$RUNNER_TEMP/ci"
           for file in "${files[@]}"; do
-            case "$file" in test_*|portable.py|atlas.py) continue ;; esac
             test "$(git ls-tree FETCH_HEAD -- ".github/qualification/$file" | cut -d' ' -f1)" = 100644
-            mkdir -p "$RUNNER_TEMP/ci/$(dirname "$file")"
             git show "FETCH_HEAD:.github/qualification/$file" > "$RUNNER_TEMP/ci/$file"
           done
           git checkout -q --detach "$APP_COMMIT"
@@ -140,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u "$RUNNER_TEMP/ci/toolchain.py" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Build simulator-only observation methods with synthetic input
+      - name: Build MediaKit and its UI tests for the simulator only
         id: build
         if: >-
           !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success'
@@ -148,18 +92,15 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python3 -u "$RUNNER_TEMP/ci/visual.py" build | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Observe SwiftUI single document on a fresh simulator
-        id: swiftVisual
+          python3 -u "$RUNNER_TEMP/ci/native.py" build | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Qualify one genuine cancellation on a fresh iPhone Air
+        id: cancel
         if: >-
           !cancelled() && steps.pinned.outcome == 'success' && steps.tools.outcome == 'success' && steps.build.outcome == 'success'
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           umask 077
-          python3 -u "$RUNNER_TEMP/ci/visual.py" swiftVisual | tee -a "$GITHUB_STEP_SUMMARY"
-          # session() validates the method, source, witness, staging, provider and shutdown
-          # before writing this receipt. A single session cannot pass the comparative gate.
-          test -s "$RUNNER_TEMP/swiftVisual/visual.json"
-          test ! -e "$RUNNER_TEMP/kitVisual"
-          echo "CI15 SwiftUI observation only. No interaction or acceptance credit." >> "$GITHUB_STEP_SUMMARY"
+          python3 -u "$RUNNER_TEMP/ci/sessions.py" cancel | tee -a "$GITHUB_STEP_SUMMARY"
+          test -s "$RUNNER_TEMP/cancel/result.json"
+          echo "CI16 targeted dismissal only. No consolidated or accessibility acceptance." >> "$GITHUB_STEP_SUMMARY"
