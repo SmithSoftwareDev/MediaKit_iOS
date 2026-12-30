@@ -350,3 +350,113 @@ class Driver(unittest.TestCase):
             sessions.write(self.root / "visual-input.json", hashlib.sha256(b"input").hexdigest())
             with self.assertRaisesRegex(Invalid, "primary"):
                 visual.session(self.root, mode, SCOPE, {})
+
+
+class Witness(unittest.TestCase):
+    """Temporary synthetic files only. No simulator, picker or native credit."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.data = Path(folder.name).resolve()
+        self.app = self.data / "Containers/Data/Application/example"
+        self.tmp = self.app / "tmp"
+        self.tmp.mkdir(parents=True)
+        self.request, self.foreign = (self.tmp / ("MediaKit-" + k + ".jpg") for k in KEYS)
+        self.sample = b"synthetic-input"
+        self.token = KEYS[0].lower()
+        self.output = io.StringIO()
+        self.enterContext(contextlib.redirect_stdout(self.output))
+        self.enterContext(patch.object(sessions, "observe", return_value=str(self.app).encode()))
+
+    def tearDown(self):
+        for secret in (str(self.app), self.sample.decode(), *KEYS):
+            self.assertNotIn(secret.lower(), self.output.getvalue().lower())
+
+    def write_trace(self, index):
+        records = [f"{MODES[index]} {i} {ms} {event}" for i, ms, event in trace(index)]
+        records[0] += " MediaKit-" + KEYS[0]
+        (self.tmp / "LabTrace").write_text("\n".join(records))
+        (self.tmp / "VisualWitness").write_text(MODES[index] + " 2300 5000 180 18 2300 2302 2478")
+
+    def test_trace_file_and_failure_predicate_are_distinct(self):
+        for name, role in (("LabTrace", "lifecycle"), ("VisualWitness", "coverage")):
+            for reason in ("absent", "link", "nonregular", "empty", "oversize"):
+                self.write_trace(1)
+                path = self.tmp / name
+                path.unlink()
+                if reason == "link":
+                    path.symlink_to(self.request)
+                elif reason == "nonregular":
+                    path.mkdir()
+                elif reason in ("empty", "oversize"):
+                    path.write_bytes(b"x" * (4097 if reason == "oversize" else 0))
+                start = self.output.tell()
+                with self.assertRaises(Invalid):
+                    visual.local_trace(MODES[1], KEYS[1], self.data, self.token)
+                out = self.output.getvalue()[start:]
+                self.assertIn(f"MK15 kitVisual trace {role} {reason}", out)
+                self.assertEqual("lifecycle request@" in out, role == "coverage")
+                if reason == "nonregular":
+                    path.rmdir()
+                elif path.is_symlink():
+                    path.unlink()
+
+    def test_unbound_trace_never_reaches_staging(self):
+        self.write_trace(0)
+        for token in (None, KEYS[1].lower()):
+            with self.assertRaisesRegex(Invalid, "unbound request"):
+                visual.local_trace(MODES[0], KEYS[1], self.data, token)
+        self.assertNotIn("lifecycle request@", self.output.getvalue())
+
+    def test_swift_staging_even_identical_is_rejected(self):
+        visual.check_staging(MODES[0], self.tmp, self.token, self.sample)
+        self.foreign.write_bytes(b"foreign")
+        with patch.object(os, "open", side_effect=AssertionError("foreign read")), self.assertRaises(Invalid):
+            visual.check_staging(MODES[0], self.tmp, self.token, self.sample)
+        self.assertIn("count 1 identity foreign size unchecked content unchecked", self.output.getvalue())
+        self.request.write_bytes(self.sample)
+        for role in ("requestPlusOther", "request"):
+            with self.assertRaisesRegex(Invalid, "staging policy mismatch"):
+                visual.check_staging(MODES[0], self.tmp, self.token, self.sample)
+            self.assertIn(f"identity {role} size equal content equal", self.output.getvalue())
+            self.foreign.unlink(missing_ok=True)
+
+    def test_kit_requires_only_the_exact_requested_sample(self):
+        for payload, detail in ((None, "identity none"), (b"short", "size different content unchecked"),
+                                (self.sample.upper(), "size equal content different")):
+            if payload:
+                self.request.write_bytes(payload)
+            with self.assertRaises(Invalid):
+                visual.check_staging(MODES[1], self.tmp, self.token, self.sample)
+            self.assertIn(detail, self.output.getvalue())
+        self.request.write_bytes(self.sample)
+        visual.check_staging(MODES[1], self.tmp, self.token, self.sample)
+        self.foreign.write_bytes(self.sample)
+        with self.assertRaises(Invalid):
+            visual.check_staging(MODES[1], self.tmp, self.token, self.sample)
+
+    def test_staging_failure_preserves_continuity_without_passing_trial(self):
+        self.write_trace(0)
+        self.request.write_bytes(self.sample)
+        (self.data / "input.jpg").write_bytes(self.sample)
+        journal = payload()
+        journal["testRuns"][0]["activities"].extend(
+            {"title": "MK14A[swiftVisual " + row + "]"} for row in metrics())
+        name = ev.method(MODES[0])
+        tree = {"testNodes": [dict(nodeType="Test Case", name=name.split("/")[-1],
+                                   nodeIdentifier=name, result="Passed")]}
+        totals = dict(result="Passed", passedTests=1, totalTestCount=1, failedTests=0,
+                      skippedTests=0, expectedFailures=0)
+        with patch.dict(os.environ, SIMULATOR_ID=KEYS[1]), \
+                patch.object(visual.subprocess, "run") as runner, \
+                patch.object(collect, "read_result", side_effect=[tree, journal, totals]), \
+                patch.object(sessions, "require_same"), patch.object(visual, "empty", return_value=True), \
+                self.assertRaisesRegex(Invalid, "incomplete observation"):
+            runner.return_value.returncode = 0
+            visual.trial(self.data, self.data, MODES[0], SCOPE, KEYS[1], self.data, exports.fixture(), self.sample)
+        out = self.output.getvalue()
+        self.assertIn("max gap start end", out)
+        self.assertIn("staging policy mismatch", out)
+        self.assertNotIn("observation method passed", out)
+        self.assertEqual(self.request.read_bytes(), self.sample)
