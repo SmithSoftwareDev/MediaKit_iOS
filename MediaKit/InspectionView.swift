@@ -230,6 +230,48 @@ struct InspectionView: View {
       }
     }
 
+    // Opt-in only for the disposable cancellation test. A missing or stale
+    // pulse must never authorize an interaction. No UI or delegate mutation.
+    private static weak var witnessedPicker: UIDocumentPickerViewController?
+    private static var witnessed = false
+
+    private static func sheetPulse(
+      _ file: URL, _ controller: UIViewController?, _ elapsed: Int, _ settled: Bool
+    ) {
+      guard ProcessInfo.processInfo.environment["MEDIAKIT_SHEET_PROBE"] == "1",
+        sharedOrigin != nil, tokens.count == 1
+      else { return }
+      let url = file.appendingPathExtension("sheet")
+      var pulse = "blocked"
+      defer { try? Data(pulse.utf8).write(to: url, options: .atomic) }
+      guard generation == 1, settled, let host = controller,
+        let sheet = host.presentationController as? UISheetPresentationController,
+        sheet.presentedViewController === host, !host.isModalInPresentation,
+        host.transitionCoordinator == nil, host.presentedViewController == nil,
+        let view = host.viewIfLoaded, !view.isHidden, let window = view.window, window.isKeyWindow,
+        let scene = window.windowScene, scene.activationState == .foregroundActive,
+        scene.interfaceOrientation == .portrait, sheet.containerView?.window === window
+      else { return }
+      let pickers = ([host] + host.children).compactMap { $0 as? UIDocumentPickerViewController }
+      guard pickers.count == 1, let picker = pickers.first,
+        !witnessed || witnessedPicker === picker, !picker.isModalInPresentation,
+        !picker.isBeingPresented, !picker.isBeingDismissed, picker.presentedViewController == nil,
+        let content = picker.viewIfLoaded, !content.isHidden, content.window === window
+      else { return }
+      witnessedPicker = picker
+      witnessed = true
+      let space = scene.screen.coordinateSpace
+      let screen = space.bounds
+      let frame = content.convert(content.bounds, to: space)
+      guard screen.origin == .zero, screen.width < screen.height,
+        window.convert(window.bounds, to: space) == screen,
+        screen.contains(frame), !frame.isEmpty
+      else { return }
+      let points = [screen.width, screen.height, frame.minX, frame.minY, frame.width, frame.height]
+      pulse = "\(elapsed) \(tokens[0]) " + points.map { String(Double($0)) }.joined(separator: " ")
+    }
+
+
     static func record(_ event: String) {
       guard let file, rows.count < 64 else { return }
       let app = UIApplication.shared
@@ -255,12 +297,13 @@ struct InspectionView: View {
       // These hints cannot establish that interactive dismissal is allowed.
       let sheet = controller?.presentationController is UISheetPresentationController
       let locked = controller?.isModalInPresentation == true
+      let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
+      sheetPulse(file, controller, elapsed, active && attached && !moving && sheet && !locked)
       let state =
         "active=\(active ? 1 : 0) controller=\(kind) attached=\(attached ? 1 : 0) moving=\(moving ? 1 : 0)"
         + " sheet=\(sheet ? 1 : 0) locked=\(locked ? 1 : 0)"
       if event == "sample" && state == last { return }
       last = state
-      let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
       rows.append("ms=\(elapsed) event=\(event) \(state)")
       try? Data(rows.joined(separator: "\n").utf8).write(to: file, options: .atomic)
     }

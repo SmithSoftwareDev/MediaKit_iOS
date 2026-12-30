@@ -38,6 +38,10 @@ final class MediaKitUITests: XCTestCase {
     app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
     if let image { app.launchEnvironment["MEDIAKIT_TEST_IMAGE"] = image }
     app.launchEnvironment["MEDIAKIT_UI_PROBE"] = flow
+    if flow == "cancel" {
+      app.launchEnvironment["MEDIAKIT_SHEET_PROBE"] = "1"
+      XCUIDevice.shared.orientation = .portrait
+    }
     if let origin { app.launchEnvironment["MEDIAKIT_PROBE_ORIGIN"] = String(origin) }
     traceUI("MKLaunch flow=\(flow) stage=requested")
     app.launch()
@@ -269,7 +273,7 @@ final class MediaKitUITests: XCTestCase {
     return control
   }
 
-  // Test-only document picker observations. Text, geometry and field values stay in memory.
+  // Synthetic geometry and identity stay local. No raw AX text in receipts.
   private struct Part: Equatable {
     let type: XCUIElement.ElementType
     let label: String
@@ -284,12 +288,12 @@ final class MediaKitUITests: XCTestCase {
     let part: Part
   }
 
-  // CI9 uses the app-wide query only for discovery and contradictions. A
-  // window, a generic ancestor and an unattached wrapper cannot authorize a tap.
+  // Semantic discovery uses the app-wide query only for discovery and contradictions. A
+  // window, a generic ancestor and an unattached wrapper cannot authorize a dismissal.
   private enum ExitIssue: String, Error {
     case baseline, inactive, alert, presenter, unavailable, noTarget, duplicate, conflict
     case noDocument, badField, nonButton, blockedWrapper, blockedButton, blockedDocument
-    case noOwner, competing, background, geometry, changed, deadlineBefore, deadlineAfter,
+    case noSheet, noOwner, competing, background, geometry, changed, deadlineBefore, deadlineAfter,
       finalMismatch
   }
 
@@ -302,7 +306,8 @@ final class MediaKitUITests: XCTestCase {
     let target: Part
     let save: Part
     let field: Part
-    let route = "button"
+    var pull: Pull? = nil
+    var route: String { pull == nil ? "button" : "pull" }
     let witness = "save"
   }
 
@@ -322,9 +327,9 @@ final class MediaKitUITests: XCTestCase {
 
     func marker(_ stage: String) -> String {
       let scope = "owner=\(selection.owner) route=\(selection.route) witness=\(selection.witness)"
-      let proof =
-        "semantic=\(selection.semantic) unique=1 same=1 active=1 alerts=0 presenter=0 hit=11 conflict=0"
-      return "MKScope v=7 stage=\(stage) i=\(index) from=\(start) to=\(end) \(scope) \(proof)"
+      let hits = selection.pull == nil ? "11" : "01"
+      let interaction = "semantic=\(selection.semantic) unique=1 same=1 active=1 alerts=0 presenter=0 hit=\(hits) conflict=0"
+      return "MKScope v=7 stage=\(stage) i=\(index) from=\(start) to=\(end) \(scope) \(interaction)"
     }
   }
 
@@ -561,9 +566,177 @@ final class MediaKitUITests: XCTestCase {
     return handle
   }
 
+  // A pull is a distinct interaction. The blocked wrapper identifies an
+  // exclusion zone, never an actionable target. All units are screen points.
+  private struct Pull: Equatable {
+    let sheet: CGRect
+    let path: CGRect
+  }
+
+  private func sheetState(
+    _ field: Part, _ screen: CGRect, _ origin: TimeInterval
+  ) throws -> (frame: CGRect, tick: Int) {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("MK16Live")
+    guard let raw = try? String(contentsOf: url, encoding: .ascii), raw.utf8.count <= 256,
+      let filename = field.field, document(field)
+    else { throw ExitIssue.noSheet }
+    let words = raw.split(separator: " ").map(String.init)
+    let name = filename.hasSuffix(".jpg") ? String(filename.dropLast(4)) : filename
+    let now = Int((uptime() - origin) * 1000)
+    guard words.count == 8, let tick = Int(words[0]), tick >= 0, tick <= now, now - tick <= 1000,
+      name.lowercased() == "mediakit-" + words[1].lowercased()
+    else { throw ExitIssue.changed }
+    let values = words.dropFirst(2).compactMap { Double($0) }
+    guard values.count == 6, values.allSatisfy({ $0.isFinite && $0 >= 0 }),
+      screen.origin == .zero, screen.width == values[0], screen.height == values[1],
+      screen.width < screen.height
+    else { throw ExitIssue.geometry }
+    let frame = CGRect(x: values[2], y: values[3], width: values[4], height: values[5])
+    guard !frame.isEmpty, screen.contains(frame) else { throw ExitIssue.geometry }
+    return (frame, tick)
+  }
+
+  private func pullPath(
+    _ sheet: CGRect, _ header: CGRect, _ left: CGRect, _ right: CGRect, _ field: CGRect
+  ) throws -> CGRect {
+    let rects = [sheet, header, left, right, field]
+    guard rects.allSatisfy({ rect in
+      rect.width > 0 && rect.height > 0
+        && [rect.minX, rect.minY, rect.width, rect.height].allSatisfy(\.isFinite)
+    }), sheet.contains(header), sheet.contains(left), header.contains(right),
+      sheet.contains(field), header.minY - sheet.minY <= header.height,
+      header.width >= sheet.width * 0.8, header.height >= 44, header.height <= 100,
+      header.contains(CGPoint(x: left.midX, y: left.midY)),
+      left.maxX < header.midX, header.midX < right.minX, field.minY >= header.maxY
+    else { throw ExitIssue.geometry }
+    // One central, clear vertical corridor. Reject a title, a menu or a
+    // narrow gap instead of probing alternate points. Stay inside the bar.
+    let path = CGRect(x: (left.maxX + right.minX) / 2 - 22, y: header.minY + 4,
+                      width: 44, height: header.height - 8)
+    guard header.contains(path), ![left, right, field].contains(where: {
+      $0.insetBy(dx: -8, dy: -8).intersects(path)
+    }) else { throw ExitIssue.conflict }
+    return path
+  }
+
+  @MainActor
+  private func pullControl(
+    _ app: XCUIApplication, _ wrapper: XCUIElement, _ exclusion: Part, _ save: Part,
+    _ field: Part, _ background: [Node], _ origin: TimeInterval,
+    _ deadline: TimeInterval, _ reading: inout Reading
+  ) throws -> Control {
+    guard reading.semantic == "cancel", reading.target == "0", exclusion.enabled,
+      try checked(deadline, { XCUIDevice.shared.orientation == .portrait }),
+      try checked(deadline, { app.keyboards.count == 0 }),
+      try checked(deadline, { wrapper.buttons.count == 0 }),
+      try checked(deadline, {
+        app.descendants(matching: .any).matching(predicate(exitNames + ["Save"])).count == 2
+      })
+    else { throw ExitIssue.blockedWrapper }
+    let screen = try checked(deadline) { app.frame }
+    let sheet = try sheetState(field, screen, origin).frame
+    let bars = try elements(app.navigationBars.containing(savePredicate), deadline)
+    guard bars.count == 1, let bar = bars.first else { throw ExitIssue.noOwner }
+    let tree = try projection(bar, deadline)
+    guard let owner = tree.first?.part, owner.type == .navigationBar,
+      try hit(bar, owner, deadline), !background.contains(where: { $0.part == owner }),
+      !tree.contains(where: { $0.part.identifier == "saveJPEG" || named($0.part, ["MediaKit", "iCloud Drive"]) }),
+      tree.filter({ $0.part == save }).count == 1
+    else { throw ExitIssue.background }
+    let path = try pullPath(sheet, owner.frame, exclusion.frame, save.frame, field.frame)
+    let root = try projection(app, deadline)
+    guard !tree.dropFirst().contains(where: { $0.part.frame.intersects(path) }),
+      !root.contains(where: { $0.part.type == .alert })
+    else { throw ExitIssue.conflict }
+    for node in root where node.part.frame.intersects(path) {
+      let part = node.part
+      let enclosing = [.application, .window, .other, .sheet].contains(part.type)
+        && part.frame.contains(owner.frame) && !relevant(part)
+      guard part == owner || enclosing else { throw ExitIssue.conflict }
+    }
+    let live = try elements(app.buttons, deadline)
+    guard live.count <= 64, try live.allSatisfy({ item in
+      try checked(deadline, { !item.frame.intersects(path) })
+    }),
+      try checked(deadline, { !wrapper.isHittable && wrapper.exists && bar.isHittable })
+    else { throw ExitIssue.conflict }
+    let witness = try resolve(bar.buttons.matching(savePredicate), save, deadline)
+    let document = try resolve(app.textFields.matching(documentField), field, deadline)
+    try unobstructed(app, deadline)
+    guard try sheetState(field, screen, origin).frame == sheet else { throw ExitIssue.changed }
+    reading.owner = "navigation"
+    let selection = Selection(
+      screen: screen, owner: reading.owner, ownerID: owner.identifier, frame: owner.frame,
+      semantic: reading.semantic, target: exclusion, save: save, field: field,
+      pull: Pull(sheet: sheet, path: path))
+    return Control(selection: selection, container: bar, target: wrapper,
+                   witness: witness, field: document)
+  }
+
+  @MainActor
+  private func performExit(
+    _ control: Control, app: XCUIApplication, origin: TimeInterval, opened: Int, deadline: TimeInterval
+  ) throws {
+    func ms() -> Int { Int((uptime() - origin) * 1000) }
+    guard let pull = control.selection.pull else {
+      receipt("MKAct v=7 ms=\(ms())")
+      guard uptime() < deadline, ms() - opened < 90_000 else { throw ExitIssue.deadlineAfter }
+      control.target.tap()
+      return
+    }
+    let choice = control.selection
+    let bar = choice.frame
+    func anchor(_ y: CGFloat) throws -> XCUICoordinate {
+      let point = CGPoint(x: pull.path.midX, y: y)
+      let offset = CGVector(dx: (point.x - bar.minX) / bar.width, dy: (y - bar.minY) / bar.height)
+      let coordinate = control.container.coordinate(withNormalizedOffset: offset)
+      let mapped = coordinate.screenPoint
+      guard abs(mapped.x - point.x) <= 1, abs(mapped.y - point.y) <= 1 else {
+        throw ExitIssue.geometry
+      }
+      return coordinate
+    }
+    let start = try anchor(pull.path.minY)
+    let end = try anchor(pull.path.maxY)
+    guard app.state == .runningForeground, XCUIDevice.shared.orientation == .portrait,
+      app.navigationBars.containing(savePredicate).count == 1,
+      app.otherElements.matching(predicate(exitNames)).count == 1,
+      app.buttons.matching(savePredicate).count == 1, app.textFields.matching(documentField).count == 1,
+      app.frame == choice.screen, app.alerts.count == 0, app.keyboards.count == 0,
+      control.container.isHittable, !control.target.isHittable,
+      control.witness.isHittable, control.field.isHittable,
+      control.container.frame == bar, control.witness.frame == choice.save.frame,
+      control.target.frame == choice.target.frame, control.field.frame == choice.field.frame,
+      try read(control.field, deadline) == choice.field,
+      try read(control.target, deadline) == choice.target,
+      try checked(deadline, { app.buttons.matching(predicate(exitNames)).count == 0 })
+    else { throw ExitIssue.finalMismatch }
+    let recheck = ms()
+    let current = try projection(control.container, deadline)
+    guard let header = current.first?.part, header.type == .navigationBar,
+      header.frame == bar, header.enabled, header.identifier == choice.ownerID,
+      current.filter({ $0.part == choice.save }).count == 1,
+      !current.dropFirst().contains(where: { $0.part.frame.intersects(pull.path) })
+    else { throw ExitIssue.finalMismatch }
+    let pulse = try sheetState(choice.field, choice.screen, origin)
+    guard pulse.frame == pull.sheet else { throw ExitIssue.changed }
+    let time = ms()
+    receipt("MKAct v=7 ms=\(time) pulse=\(pulse.tick)")
+    let live = try sheetState(choice.field, choice.screen, origin)
+    guard live.frame == pull.sheet, live.tick >= pulse.tick,
+      uptime() < deadline, ms() - opened < 90_000, ms() - time <= 250,
+      ms() - recheck <= 1000, ms() - pulse.tick <= 1000
+    else {
+      throw ExitIssue.deadlineAfter
+    }
+    // Geometry-derived user drag, never a tap on either edge control.
+    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+  }
+
   @MainActor
   private func sample(
-    _ app: XCUIApplication, _ background: [Node], _ deadline: TimeInterval, _ reading: inout Reading
+    _ app: XCUIApplication, _ background: [Node], _ origin: TimeInterval,
+    _ deadline: TimeInterval, _ reading: inout Reading
   ) throws -> Control {
     try unobstructed(app, deadline)
     let names = predicate(exitNames)
@@ -593,7 +766,9 @@ final class MediaKitUITests: XCTestCase {
     reading.field = bit(try hit(field, fieldPart, deadline))
     guard reading.save == "1", reading.field == "1" else { throw ExitIssue.blockedDocument }
     guard !buttons.isEmpty else {
-      throw reading.target == "0" ? ExitIssue.blockedWrapper : ExitIssue.nonButton
+      guard reading.target == "0" else { throw ExitIssue.nonButton }
+      return try pullControl(app, target, dismissal, savePart, fieldPart, background, origin,
+                             deadline, &reading)
     }
     guard reading.target == "1" else { throw ExitIssue.blockedButton }
     guard !dismissal.frame.intersects(savePart.frame),
@@ -687,7 +862,7 @@ final class MediaKitUITests: XCTestCase {
         journal("cancel \(kind) \(index) \(begin) \(end) \(reason) \(reading.flags)")
       }
       do {
-        let result = try sample(app, background, deadline, &reading)
+        let result = try sample(app, background, origin, deadline, &reading)
         lastEnd = ms()
         let choice = result.selection
         let current = Observation(start: begin, end: lastEnd, index: index, selection: choice)
@@ -700,7 +875,7 @@ final class MediaKitUITests: XCTestCase {
         kind = "fresh"
         begin = ms()
         reading = Reading()
-        let final = try sample(app, background, deadline, &reading)
+        let final = try sample(app, background, origin, deadline, &reading)
         guard final.selection == choice else { throw ExitIssue.finalMismatch }
         let fresh = Observation(start: begin, end: ms(), index: index, selection: final.selection)
         record("verified", end: fresh.end)
@@ -712,7 +887,7 @@ final class MediaKitUITests: XCTestCase {
         kind = "action"
         begin = ms()
         reading = Reading()
-        let action = try sample(app, background, deadline, &reading)
+        let action = try sample(app, background, origin, deadline, &reading)
         let owner = try read(final.container, deadline)
         guard action.selection == choice, containerType(owner) == choice.owner,
           owner.enabled, owner.identifier == choice.ownerID, owner.frame == choice.frame,
@@ -723,15 +898,13 @@ final class MediaKitUITests: XCTestCase {
           try read(final.field, deadline) == choice.field,
           try checked(deadline, { final.field.isHittable }),
           try read(final.target, deadline) == choice.target,
-          try checked(deadline, { final.target.isHittable }),
+          try checked(deadline, { final.target.isHittable == (choice.pull == nil) }),
           try checked(deadline, { app.state == .runningForeground })
         else { throw ExitIssue.finalMismatch }
-        receipt("MKAct v=7 ms=\(ms())")
-        guard uptime() < deadline, ms() - start < 90_000 else { throw ExitIssue.deadlineAfter }
-        final.target.tap()
+        try performExit(final, app: app, origin: origin, opened: start, deadline: deadline)
         receipt("MKDone v=7 ms=\(ms())")
-        record("tapped", end: ms())
-        terminal = "tapped"
+        terminal = choice.pull == nil ? "tapped" : "pulled"
+        record(terminal, end: ms())
         return final
       } catch {
         let issue = (error as? ExitIssue) ?? .unavailable
@@ -874,13 +1047,16 @@ final class MediaKitUITests: XCTestCase {
       XCTFail("Unverified exporter baseline")
       return
     }
+    // Test-runner container rendezvous. Only a host-verified simulator may relay a sheet pulse.
+    let waiting = FileManager.default.temporaryDirectory.appendingPathComponent("MK16Waiting")
+    try Data("cancel".utf8).write(to: waiting, options: .withoutOverwriting)
     transition(app, "export", "presenter")
     launchSheet.tap()
     transition(app, "export", "tapped")
     guard let exit = dismissExport(app, background: background, origin: origin) else {
       inspectBoundary(app, flow: "cancel", origin: origin)
       hierarchy(app, "export")
-      XCTFail("The Files export sheet did not present a unique dismissal control")
+      XCTFail("No verified Files dismissal route")
       return
     }
     let dismiss = exit.target
