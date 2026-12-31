@@ -481,10 +481,15 @@ final class MediaKitUITests: XCTestCase {
 
   @MainActor
   private func read(_ handle: XCUIElement, _ deadline: TimeInterval) throws -> Part {
-    guard let part = try projection(handle, deadline).first?.part else {
-      throw ExitIssue.unavailable
+    // Scalar revalidation uses the bound live attributes. The path check
+    // consumes whole projections, including their descendants, separately.
+    try checked(deadline) {
+      guard handle.exists else { throw ExitIssue.unavailable }
+      let type = handle.elementType
+      return Part(type: type, label: handle.label, identifier: handle.identifier,
+                  frame: handle.frame, enabled: handle.isEnabled,
+                  field: type == .textField ? handle.value as? String : nil)
     }
-    return part
   }
 
   @MainActor
@@ -626,7 +631,7 @@ final class MediaKitUITests: XCTestCase {
   @MainActor
   private func clearPath(
     _ path: CGRect, screen: CGRect, app: XCUIApplication, bar: XCUIElement, owner: Part,
-    wrapper: Part, save: Part, field: Part, deadline: TimeInterval
+    wrapper: Part, save: Part, field: Part, deadline: TimeInterval, header: [Node]? = nil
   ) throws -> (app: Int, bar: Int) {
     // Include the permitted one-point screen mapping error, including edges.
     let region = path.insetBy(dx: -1, dy: -1)
@@ -638,76 +643,120 @@ final class MediaKitUITests: XCTestCase {
       rect.size.width > 0 && rect.size.height > 0
         && [rect.minX, rect.maxX, rect.minY, rect.maxY].allSatisfy(\.isFinite)
     }
-    func inventory(
-      _ query: @autoclosure () -> XCUIElementQuery, limit: Int, global: Bool = false
-    ) throws -> [Part] {
-      let count = try checked(deadline) { query().count }
-      guard (1...limit).contains(count) else { throw ExitIssue.unavailable }
-      let items = try elements(query(), deadline)
-      guard items.count == count else { throw ExitIssue.changed }
-      var parts: [Part] = []
-      for item in items {
-        let part = try read(item, deadline)
-        guard part.type != .any, part.type != .application, part.type != .alert,
-          valid(part.frame), try checked(deadline, { item.frame == part.frame })
-        else { throw ExitIssue.geometry }
-        if touches(part.frame) {
-          guard global else { throw ExitIssue.conflict }
-          if part != owner {
-            // A rectangle covering the bar is insufficient evidence of parentage.
-            guard part.frame.contains(owner.frame), !relevant(part),
-              part.type == .window || part.type == .sheet
-                || (part.type == .other && part.label.isEmpty && part.identifier.isEmpty
-                  && !item.isHittable)
-            else { throw ExitIssue.conflict }
-            let nested = try elements(item.navigationBars.containing(savePredicate), deadline)
-            guard nested.count == 1, let only = nested.first, try read(only, deadline) == owner
-            else { throw ExitIssue.noOwner }
-          }
-        }
-        parts.append(part)
+
+    // A snapshot may omit live descendants. Every node that it does
+    // report must have an unambiguous counterpart in the live inventory.
+    struct Member: Equatable {
+      let part: Part
+      let hittable: Bool
+    }
+    func distinct(_ parts: [Part]) -> Bool {
+      for (i, p) in parts.enumerated() {
+        if parts.prefix(i).contains(where: { other in
+          if !p.identifier.isEmpty { return p.identifier == other.identifier }
+          return other.identifier.isEmpty && p.type == other.type && p.label == other.label
+        }) { return false }
       }
-      guard try checked(deadline, { query().count == count }) else { throw ExitIssue.changed }
-      return parts
+      return true
+    }
+    func handles(_ query: XCUIElementQuery, limit: Int, empty: Bool) throws -> [XCUIElement] {
+      let n = try checked(deadline) { query.count }
+      guard n <= limit, empty || n > 0 else { throw ExitIssue.unavailable }
+      let items = try elements(query, deadline)
+      guard items.count == n else { throw ExitIssue.changed }
+      return items
+    }
+    var projections = [[Part]]()
+    func inventory(
+      _ query: XCUIElementQuery, limit: Int = 64, global: Bool = false, empty: Bool = false
+    ) throws -> [Member] {
+      var members = [Member]()
+      for item in try handles(query, limit: limit, empty: empty) {
+        let evidence = try projection(item, deadline)
+        let nodes = evidence.map(\.part)
+        guard let part = nodes.first, nodes.count <= 256, valid(part.frame),
+          part.type != .any, part.type != .application, part.type != .alert,
+          try checked(deadline, { item.frame == part.frame })
+        else { throw ExitIssue.geometry }
+        if nodes.count > 1 { projections.append(nodes) }
+        let hittable = try checked(deadline) { item.isHittable }
+        if touches(part.frame), part != owner {
+          guard global, part.frame.contains(owner.frame), !relevant(part),
+            part.type == .window || part.type == .sheet
+              || (part.type == .other && part.label.isEmpty && part.identifier.isEmpty && !hittable),
+            let barNode = evidence.first(where: { $0.part == owner }),
+            evidence.contains(where: { $0.part == save && $0.path.starts(with: barNode.path) })
+          else { throw ExitIssue.conflict }
+          let nested = try elements(item.navigationBars.containing(savePredicate), deadline)
+          guard nested.count == 1, let only = nested.first, try read(only, deadline) == owner
+          else { throw ExitIssue.noOwner }
+        }
+        members.append(Member(part: part, hittable: hittable))
+      }
+      return members
     }
 
-    // Snapshots remain vetoes. A clear snapshot alone never permits input.
+    // Rebind and match the live attributes one-to-one, ignoring order.
+    // Walk backwards to revisit early entries last when the order is stable.
+    func close(_ query: XCUIElementQuery, _ opening: [Member]) throws {
+      var unchecked = opening
+      let items = try handles(query, limit: opening.count, empty: opening.isEmpty)
+      guard items.count == opening.count else { throw ExitIssue.changed }
+      for item in items.reversed() {
+        let current = Member(part: try read(item, deadline),
+                             hittable: try checked(deadline) { item.isHittable })
+        guard let index = unchecked.firstIndex(of: current) else { throw ExitIssue.changed }
+        unchecked.remove(at: index)
+      }
+      guard unchecked.isEmpty else { throw ExitIssue.changed }
+    }
+
     let root = try projection(app, deadline)
-    let tree = try projection(bar, deadline)
+    let tree = try header ?? projection(bar, deadline)
     guard root.first?.part.type == .application, root.first?.part.frame == screen,
       tree.first?.part == owner, tree.filter({ $0.part == save }).count == 1,
-      !tree.dropFirst().contains(where: { touches($0.part.frame) }),
-      !root.contains(where: { $0.part.type == .alert || $0.part.type == .any || !valid($0.part.frame) })
+      !tree.dropFirst().contains(where: { touches($0.part.frame) })
     else { throw ExitIssue.conflict }
+    projections.append(root.dropFirst().map(\.part))
+    projections.append(tree.map(\.part))
 
-    let buttons = try inventory(app.buttons, limit: 64)
-    let fields = try inventory(app.textFields, limit: 64)
-    let children = try inventory(bar.descendants(matching: .any), limit: 64)
+    let buttons = try inventory(app.buttons)
+    let fields = try inventory(app.textFields)
+    let children = try inventory(bar.descendants(matching: .any))
     let live = try inventory(app.descendants(matching: .any), limit: 256, global: true)
-    for required in [owner, wrapper, save, field] {
-      guard live.filter({ $0 == required }).count == 1 else { throw ExitIssue.changed }
-    }
-    guard children.filter({ $0 == save }).count == 1,
-      live.filter({ named($0, exitNames + ["Save"]) }).count == 2,
-      live.filter({ document($0) }).count == 1
-    else { throw ExitIssue.duplicate }
+    let windows = try inventory(app.windows, global: true, empty: true)
+    let parts = live.map(\.part)
+    guard distinct(parts), projections.allSatisfy({ view in
+      view.count <= parts.count && distinct(view) && view.allSatisfy { parts.contains($0) }
+    }) else { throw ExitIssue.changed }
 
-    // Compare multisets, independent of sibling order. A typed query or
-    // header descendant missing in the app-wide read makes the pass incomplete.
-    func covered(_ parts: [Part], by candidates: [Part], exact: Bool = false) -> Bool {
-      var remaining = candidates
-      for part in parts {
-        guard let i = remaining.firstIndex(of: part) else { return false }
-        remaining.remove(at: i)
-      }
-      return !exact || remaining.isEmpty
+    func matches(_ observed: [Member], _ expected: [Member]) -> Bool {
+      observed.count == expected.count && distinct(observed.map(\.part))
+        && observed.allSatisfy { expected.contains($0) }
     }
-    let overlaps = root.dropFirst().map(\.part).filter { touches($0.frame) }
-    guard covered(buttons, by: live.filter { $0.type == .button }, exact: true),
-      covered(fields, by: live.filter { $0.type == .textField }, exact: true),
-      covered(children, by: live), covered(tree.dropFirst().map(\.part), by: children),
-      covered(overlaps, by: live)
+    let barParts = tree.dropFirst().map(\.part)
+    guard matches(buttons, live.filter { $0.part.type == .button }),
+      matches(fields, live.filter { $0.part.type == .textField }),
+      matches(windows, live.filter { $0.part.type == .window }),
+      matches(children, live.filter { barParts.contains($0.part) }),
+      children.allSatisfy({ !touches($0.part.frame) }),
+      [owner, save, field].allSatisfy({ live.contains(Member(part: $0, hittable: true)) }),
+      live.contains(Member(part: wrapper, hittable: false)),
+      parts.filter({ named($0, exitNames + ["Save"]) }).count == 2,
+      parts.filter({ document($0) }).count == 1
     else { throw ExitIssue.changed }
+
+    try close(app.buttons, buttons)
+    try close(app.textFields, fields)
+    try close(bar.descendants(matching: .any), children)
+    try close(app.windows, windows)
+    try unobstructed(app, deadline)
+    guard try checked(deadline, {
+      app.frame == screen && XCUIDevice.shared.orientation == .portrait && app.keyboards.count == 0
+    }) else { throw ExitIssue.changed }
+    // End with a new global binding after the scoped reads. XCTest cannot
+    // freeze the hierarchy between these observations and event delivery.
+    try close(app.descendants(matching: .any), live)
     return (live.count, children.count)
   }
 
@@ -738,7 +787,7 @@ final class MediaKitUITests: XCTestCase {
     let path = try pullPath(sheet, owner.frame, exclusion.frame, save.frame, field.frame)
     do {
       _ = try clearPath(path, screen: screen, app: app, bar: bar, owner: owner,
-                        wrapper: exclusion, save: save, field: field, deadline: deadline)
+                        wrapper: exclusion, save: save, field: field, deadline: deadline, header: tree)
     } catch {
       // Once an identified sheet fails exclusion, never poll past the obstacle.
       throw ExitIssue.unsafePath
