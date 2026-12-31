@@ -1,20 +1,20 @@
 name: MediaKit Phase 3R exporter cancellation
-run-name: Phase 3R CI16-R1 genuine cancellation 7e2535f9b3b2 · run ${{ github.run_id }}
+run-name: Phase 3R CI16-R2 genuine cancellation fabaa3ee8cf9 · run ${{ github.run_id }}
 on:
   push:
-    branches: [qualification/phase-3r-cancel-54be3f7e2086-ci16-r1]
+    branches: [qualification/phase-3r-cancel-54be3f7e2086-ci16-r2]
 
 permissions:
   contents: read
 concurrency:
-  group: phase-3r-cancel-54be3f7e2086-ci16-r1
+  group: phase-3r-cancel-54be3f7e2086-ci16-r2
   cancel-in-progress: false
 defaults:
   run:
     shell: bash
 env:
-  APP_COMMIT: 7e2535f9b3b2406cb363ad8438b9dd9982afb88a
-  APP_TREE: b201f1844707f6f5e4f04472a63ebc987d5aaaef
+  APP_COMMIT: fabaa3ee8cf953be14b678cc44a8e61f43489505
+  APP_TREE: f6127697729b9214a72327867a485e1e90fa3802
   GIT_TERMINAL_PROMPT: '0'
   PYTHONDONTWRITEBYTECODE: '1'
 
@@ -42,13 +42,13 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = SmithSoftwareDev/MediaKit_iOS
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-cancel-54be3f7e2086-ci16-r1
+          test "$GITHUB_REF" = refs/heads/qualification/phase-3r-cancel-54be3f7e2086-ci16-r2
           echo "Run $GITHUB_RUN_ID · CI $GITHUB_SHA · candidate $APP_COMMIT · tree $APP_TREE" | tee -a "$GITHUB_STEP_SUMMARY"
           git init -q .
           printf '#!/bin/sh\nprintf "%%s\\n" "$READ_TOKEN"\n' > "$RUNNER_TEMP/read-askpass"
           chmod 700 "$RUNNER_TEMP/read-askpass"
           if ! GIT_ASKPASS="$RUNNER_TEMP/read-askpass" git -c http.version=HTTP/1.1 fetch \
-            --quiet --depth=17 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
+            --quiet --depth=19 --no-tags https://x-access-token@github.com/SmithSoftwareDev/MediaKit_iOS.git \
             "$GITHUB_REF" 2> "$RUNNER_TEMP/fetch.log"; then
             echo "Pinned checkout unavailable"
             exit 1
@@ -57,17 +57,20 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P FETCH_HEAD)" = "$APP_COMMIT"
           test "$(git rev-parse "$APP_COMMIT^{tree}")" = "$APP_TREE"
-          test "$(git show -s --format=%P "$APP_COMMIT")" = bb29fbb2d190899c9d610b8aa1e6890b77bd59f7
-          test "$(git rev-parse "$APP_COMMIT~1^{tree}")" = dd5f4c8cdd01ec014655b186750cfd3bf169c93c
-          test "$(git rev-parse "$APP_COMMIT~2")" = 95ffb0d7658fbf7e65ffd51f42661ec7ff399e72
-          test "$(git rev-parse "$APP_COMMIT~3")" = b9c7fb220465f6e6fa55cd10e62ef2b4eae20d3c
-          test "$(git rev-parse "$APP_COMMIT~3^{tree}")" = fc2fb33532ef44bb02407822866d14398248941e
-          test "$(git rev-parse "$APP_COMMIT~14")" = 54be3f7e20863b4c6e2f50aae1b1330ba3de1565
-          test "$(git rev-parse "$APP_COMMIT~14^{tree}")" = da8d5882138fca1c9b45c80ef2854faad8bd351b
-          test "$(git rev-parse 'FETCH_HEAD:.github/qualification')" = e47ebe80a34cc551dc0db1eddd19fbba770d3667
+          test "$(git show -s --format=%P "$APP_COMMIT")" = 09ce4e258a88b81981395f33c057558ecb33d50c
+          test "$(git rev-parse "$APP_COMMIT~1^{tree}")" = b8e128f060a805feefbea2a0cd58101540662c87
+          test "$(git rev-parse "$APP_COMMIT~2")" = 7e2535f9b3b2406cb363ad8438b9dd9982afb88a
+          test "$(git rev-parse "$APP_COMMIT~3")" = bb29fbb2d190899c9d610b8aa1e6890b77bd59f7
+          test "$(git rev-parse "$APP_COMMIT~3^{tree}")" = dd5f4c8cdd01ec014655b186750cfd3bf169c93c
+          test "$(git rev-parse "$APP_COMMIT~4")" = 95ffb0d7658fbf7e65ffd51f42661ec7ff399e72
+          test "$(git rev-parse "$APP_COMMIT~5")" = b9c7fb220465f6e6fa55cd10e62ef2b4eae20d3c
+          test "$(git rev-parse "$APP_COMMIT~5^{tree}")" = fc2fb33532ef44bb02407822866d14398248941e
+          test "$(git rev-parse "$APP_COMMIT~16")" = 54be3f7e20863b4c6e2f50aae1b1330ba3de1565
+          test "$(git rev-parse "$APP_COMMIT~16^{tree}")" = da8d5882138fca1c9b45c80ef2854faad8bd351b
+          test "$(git rev-parse 'FETCH_HEAD:.github/qualification')" = 5d73bb5490bdbe01609869e29b435edb1331aa9d
           expected_app=$(printf '%s\n' MediaKitUITests/MediaKitUITests.swift)
           test "$(git diff --no-renames --name-only "$APP_COMMIT^" "$APP_COMMIT" | LC_ALL=C sort)" = "$expected_app"
-          changes=(comparison.py gate.py journal.py test_cancel.py)
+          changes=(gate.py)
           expected=$(printf '.github/qualification/%s\n' "${changes[@]}"
                      printf '.github/workflows/qualify-phase-3r.yml\n')
           test "$(git diff --no-renames --name-only "$APP_COMMIT" FETCH_HEAD | LC_ALL=C sort)" = "$expected"
@@ -107,4 +110,4 @@ jobs:
           umask 077
           python3 -u "$RUNNER_TEMP/ci/sessions.py" cancel | tee -a "$GITHUB_STEP_SUMMARY"
           test -s "$RUNNER_TEMP/cancel/result.json"
-          echo "CI16-R1 targeted dismissal only. No consolidated or accessibility acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "CI16-R2 targeted dismissal only. No consolidated or accessibility acceptance." >> "$GITHUB_STEP_SUMMARY"

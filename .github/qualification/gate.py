@@ -8,8 +8,8 @@ import sys
 
 from inventory import Invalid, MODES, NATIVE, TARGETED, audits, check_inventory, ids, portable, require
 
-APP = "7e2535f9b3b2406cb363ad8438b9dd9982afb88a"
-TREE = "b201f1844707f6f5e4f04472a63ebc987d5aaaef"
+APP = "fabaa3ee8cf953be14b678cc44a8e61f43489505"
+TREE = "f6127697729b9214a72327867a485e1e90fa3802"
 # A targeted receipt is deliberately ineligible for consolidated acceptance.
 JOBS = ("portable", *NATIVE)
 STEPS = {
@@ -37,15 +37,18 @@ def context():
             and e["APP_TREE"] == TREE == git("rev-parse", "HEAD^{tree}"), "source mismatch")
     require(git("rev-parse", "FETCH_HEAD") == e["GITHUB_SHA"]
             and git("show", "-s", "--format=%P", "FETCH_HEAD") == APP
-            and git("show", "-s", "--format=%P", APP) == "bb29fbb2d190899c9d610b8aa1e6890b77bd59f7"
-            and git("rev-parse", "HEAD~1^{tree}") == "dd5f4c8cdd01ec014655b186750cfd3bf169c93c"
-            and git("rev-parse", "HEAD~2") == "95ffb0d7658fbf7e65ffd51f42661ec7ff399e72"
-            and git("rev-parse", "HEAD~3") == "b9c7fb220465f6e6fa55cd10e62ef2b4eae20d3c"
-            and git("rev-parse", "HEAD~3^{tree}") == "fc2fb33532ef44bb02407822866d14398248941e"
-            and git("rev-parse", "HEAD~14") == "54be3f7e20863b4c6e2f50aae1b1330ba3de1565"
-            and git("rev-parse", "HEAD~14^{tree}") == "da8d5882138fca1c9b45c80ef2854faad8bd351b",
+            and git("show", "-s", "--format=%P", APP) == "09ce4e258a88b81981395f33c057558ecb33d50c"
+            and git("rev-parse", "HEAD~1^{tree}") == "b8e128f060a805feefbea2a0cd58101540662c87"
+            and git("rev-parse", "HEAD~2") == "7e2535f9b3b2406cb363ad8438b9dd9982afb88a"
+            and git("rev-parse", "HEAD~3") == "bb29fbb2d190899c9d610b8aa1e6890b77bd59f7"
+            and git("rev-parse", "HEAD~3^{tree}") == "dd5f4c8cdd01ec014655b186750cfd3bf169c93c"
+            and git("rev-parse", "HEAD~4") == "95ffb0d7658fbf7e65ffd51f42661ec7ff399e72"
+            and git("rev-parse", "HEAD~5") == "b9c7fb220465f6e6fa55cd10e62ef2b4eae20d3c"
+            and git("rev-parse", "HEAD~5^{tree}") == "fc2fb33532ef44bb02407822866d14398248941e"
+            and git("rev-parse", "HEAD~16") == "54be3f7e20863b4c6e2f50aae1b1330ba3de1565"
+            and git("rev-parse", "HEAD~16^{tree}") == "da8d5882138fca1c9b45c80ef2854faad8bd351b",
             "CI parent mismatch")
-    require(e["GITHUB_REF"] == "refs/heads/qualification/phase-3r-cancel-54be3f7e2086-ci16-r1"
+    require(e["GITHUB_REF"] == "refs/heads/qualification/phase-3r-cancel-54be3f7e2086-ci16-r2"
             and e["GITHUB_EVENT_NAME"] == "push" and e["GITHUB_REPOSITORY"] == "SmithSoftwareDev/MediaKit_iOS",
             "wrong cancellation event")
     require(e["GITHUB_RUN_ATTEMPT"] == "1" and e["GITHUB_RUN_ID"].isdigit(), "unsupported attempt")
